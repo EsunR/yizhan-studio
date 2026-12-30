@@ -38,6 +38,7 @@ test('首次改密、会话注销、用户隔离及独立的 OpenAI 设置', asy
     YIZHAN_HOME: home,
     YIZHAN_DEV: '0',
     YIZHAN_CONTAINER: '0',
+    YIZHAN_ALLOW_LAN: '0',
     OPENAI_API_KEY: 'ignore-me',
   };
   fs.writeFileSync(path.join(home, '.env'), 'OPENAI_API_KEY=ignore-me');

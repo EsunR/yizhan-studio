@@ -2,6 +2,8 @@ import { appDir, workspacePaths } from './paths.js';
 import { installAccounts } from './accounts.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createServer } from 'node:http';
+import { networkAccess } from './access.js';
 import express from 'express';
 import { Bili } from './bili.js';
 import { Store, check, postData, videoId } from './db.js';
@@ -14,15 +16,13 @@ import { defaultVoice, voices } from '../../shared/voices.js';
 
 process.umask(0o077);
 const port = Number(process.env.PORT || 3928);
+const dev = process.env.YIZHAN_DEV === '1';
+const { lan, listenHost, accepts } = networkAccess(port, process.env);
 const app = express();
+const server = createServer({ shouldUpgradeCallback: (req) => dev && lan && accepts(req) }, app);
 app.disable('x-powered-by');
 app.use((req, res, next) => {
-  const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-  if (
-    !hosts.includes(req.headers.host) ||
-    (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)
-  )
-    return res.status(403).end();
+  if (!accepts(req)) return res.status(403).end();
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('X-Studio') !== 'local')
     return res.status(403).end();
   res.set({
@@ -31,7 +31,7 @@ app.use((req, res, next) => {
     'Cross-Origin-Resource-Policy': 'same-origin',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy':
-      (dev ? "connect-src 'self' ws://127.0.0.1:24678 ws://localhost:24678; " : '') +
+      (dev ? `connect-src 'self' ws://${lan ? req.headers.host : '127.0.0.1:24678'}; ` : '') +
       "default-src 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'",
   });
   if (/^\/(api|elnino-voice)(\/|$)/i.test(req.path)) res.set('Cache-Control', 'no-store');
@@ -272,10 +272,9 @@ app.use(
     cacheControl: false,
   }),
 );
-const dev = process.env.YIZHAN_DEV === '1';
 if (dev) {
   const { createDevServer } = await import(path.join(appDir, 'frontend/dev.js'));
-  const vite = await createDevServer();
+  const vite = await createDevServer(lan ? server : undefined);
   app.use(vite.middlewares);
 } else {
   const ui = path.join(appDir, 'frontend');
@@ -292,11 +291,10 @@ app.use((err, req, res, next) => {
     .status(known ? err.status : 500)
     .json({ error: known ? err.message : '操作失败，请检查本地运行环境。' });
 });
-// Docker forwards the loopback-only published port to the container interface.
-const listenHost = process.env.YIZHAN_CONTAINER === '1' ? '0.0.0.0' : '127.0.0.1';
-const server = app.listen(port, listenHost, () => {
+server.listen(port, listenHost, () => {
   for (const space of spaces.values()) startWorkspace(space);
   console.log(`译站已启动 http://127.0.0.1:${port}`);
+  if (lan) console.log('已开启局域网访问，请仅在可信网络中使用，并确保已修改管理员初始密码。');
 });
 server.on('error', (err) => {
   console.error('启动失败', err.code);

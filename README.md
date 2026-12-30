@@ -98,6 +98,16 @@ npm start
 
 更多技术说明见[进阶使用与维护参考](docs/advanced.md)。
 
+## 局域网访问（可选）
+
+默认仅允许本机访问。先在本机修改管理员初始密码，再停止服务。工作台使用明文 HTTP，请仅在可信局域网开启，不要将端口转发到公网。
+
+在 macOS 或 Linux 上，从源码构建后运行 `YIZHAN_ALLOW_LAN=1 npm start`。开发模式可运行 `YIZHAN_ALLOW_LAN=1 npm run dev`。便携包可运行 `YIZHAN_ALLOW_LAN=1 ./start.command`（macOS）或 `YIZHAN_ALLOW_LAN=1 ./start.sh`（Linux）。Windows PowerShell 下先执行 `$env:YIZHAN_ALLOW_LAN = "1"`，再运行 `.\start.cmd`。
+
+Docker 用户可直接修改 `compose.yaml`，将 `ports` 中的 `127.0.0.1` 改为 `0.0.0.0`，并在 `environment` 中设置 `YIZHAN_ALLOW_LAN: "1"`。运行 `docker compose up -d` 应用配置。详见 [Docker 局域网访问](docs/advanced.md#docker-局域网访问)。
+
+同一局域网的设备可用浏览器打开 `http://192.168.1.20:3928`，将示例 IP 换成运行译站的电脑的内网 IPv4 地址。关闭时，取消 `YIZHAN_ALLOW_LAN` 或设为 `0` 并重启服务。Docker 用户还需将端口绑定改回 `127.0.0.1`，再运行 `docker compose up -d`。
+
 ## AI Agent 调用指南
 
 用上面任意一种方式启动译站后，就可以通过 [`yizhan-video` Skill](https://github.com/EsunR/yizhan-studio/tree/main/skills/yizhan-video) 让 AI Agent 转译视频、查询进度和费用、下载成片或投稿到 B 站。

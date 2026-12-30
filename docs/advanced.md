@@ -17,7 +17,7 @@
 | `data/studio/` | SQLite 任务库、账号、封面和本地预览资源 |
 | `data/output/` | 视频、字幕、转录记录、试听、音色和 API 缓存 |
 
-在根目录运行 `npm run dev`。前后端共用本机 3928 端口，Vue 通过 Vite 热更新，后端和共享模块变动会重启服务。热更新端口为 24678。调试时避免修改正在执行长任务的后端。开发和正式模式共用同一份本地数据，切换模式前请停止旧服务。
+在根目录运行 `npm run dev`。前后端共用本机 3928 端口，Vue 通过 Vite 热更新，后端和共享模块变动会重启服务。热更新默认使用本机 24678 端口，开启[局域网访问](../README.md#局域网访问可选)时与工作台共用端口。调试时避免修改正在执行长任务的后端。开发和正式模式共用同一份本地数据，切换模式前请停止旧服务。
 
 给前端添加依赖使用 `npm install -w frontend 包名`，后端使用 `npm install -w backend 包名`。公共开发依赖使用 `npm install -D 包名`。运行 `npm test` 验证转录和模拟投稿，运行 `npm run lint` 检查代码。
 
@@ -180,7 +180,25 @@ docker compose up -d --build
 docker compose ps
 ```
 
-打开 [本地工作台](http://127.0.0.1:3928)。用 `docker compose logs -f` 查看日志，用 `docker compose down` 停止服务并保留数据。若要换端口，在启动前执行 `export PORT=43928`，通过 `http://127.0.0.1:43928` 访问。由于工作台可访问账号和投稿，保持端口仅绑定到宿主机的 `127.0.0.1`，不要使用主机网络模式或发布到公网。
+打开 [本地工作台](http://127.0.0.1:3928)。用 `docker compose logs -f` 查看日志，用 `docker compose down` 停止服务并保留数据。若要换端口，在启动前执行 `export PORT=43928`，通过 `http://127.0.0.1:43928` 访问。
+
+### Docker 局域网访问
+
+默认只发布到宿主机的 `127.0.0.1`，仅设置 `YIZHAN_ALLOW_LAN=1` 不会改变 Docker 的端口映射。先在本机修改管理员初始密码，再编辑 `compose.yaml` 中的 `services.yizhan`，按下面的示例修改 `ports` 和 `environment`，保留其他配置。
+
+```yaml
+services:
+  yizhan:
+    ports:
+      - "0.0.0.0:${PORT:-3928}:${PORT:-3928}"
+    environment:
+      PORT: "${PORT:-3928}"
+      YIZHAN_ALLOW_LAN: "1"
+```
+
+运行 `docker compose up -d` 应用配置。其他设备可通过 `http://192.168.1.20:3928` 访问，将示例 IP 换成宿主机的内网 IPv4 地址。`0.0.0.0` 会将端口发布到所有 IPv4 网卡。工作台使用明文 HTTP，请仅在可信局域网中开启，避免暴露到公网。
+
+要恢复仅本机访问，将 `ports` 中的 `0.0.0.0` 改回 `127.0.0.1`，将 `YIZHAN_ALLOW_LAN` 设为 `"0"`，再运行 `docker compose up -d`。
 
 ### 推送到镜像仓库
 

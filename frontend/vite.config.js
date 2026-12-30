@@ -7,7 +7,6 @@ export default defineConfig({
   plugins: [vue()],
   server: {
     fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, '../shared')] },
-    hmr: { host: '127.0.0.1', port: 24678 },
   },
   build: { outDir: '../dist/frontend', emptyOutDir: true },
 });
