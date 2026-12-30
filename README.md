@@ -2,7 +2,7 @@
 
 ## 下载并启动
 
-打开 [GitHub Actions](https://github.com/EsunR/yizhan-studio/actions/workflows/build.yml)，选择最近一次成功的构建，在 Artifacts 中下载与当前电脑匹配的文件。请解压到当前用户有写入权限的目录。压缩包内含 Node.js 24、FFmpeg、ffprobe、yt-dlp、biliup 和应用依赖。
+打开 [GitHub Releases](https://github.com/EsunR/yizhan-studio/releases/latest)，在 Assets 中下载与当前电脑匹配的压缩包和 `SHA256SUMS` 校验清单。请解压到当前用户有写入权限的目录。压缩包内含 Node.js 24、FFmpeg、ffprobe、yt-dlp、biliup 和应用依赖。
 
 | 平台 | 压缩包 | 启动工作台 |
 |---|---|---|
@@ -12,7 +12,28 @@
 
 在启动文件旁复制 `.env.example` 为 `.env`，填写 `OPENAI_API_KEY`。启动后打开 [本地工作台](http://127.0.0.1:3928)。首次使用请确认系统有简体中文字体，Ubuntu 可安装 `fonts-noto-cjk`。命令行转录使用同目录下的 `transcribe.command`、`transcribe.cmd` 或 `transcribe.sh`，参数见下文。升级时先停服，在新目录解压后将原有 `data/` 和 `.env` 迁入。
 
-推送到 `main`、推送 `v*` 标签或在 Actions 中点击 **Run workflow** 都会触发构建。每个平台独立安装原生模块、校验下载器和音视频工具、运行离线测试、启动打包后的服务并检查页面和 SQLite。CI 无需 OpenAI 或 B 站凭据。构建产物保留 30 天。便携包未经 Apple 公证或 Windows 代码签名。
+[GitHub Actions](https://github.com/EsunR/yizhan-studio/actions/workflows/build.yml) 的开发构建保留 30 天，已发布的 Release 附件独立保存。每个平台独立安装原生模块、校验下载器和音视频工具、运行离线测试、启动打包后的服务并检查页面和 SQLite。CI 无需 OpenAI 或 B 站凭据。便携包未经 Apple 公证或 Windows 代码签名。
+
+## 自动发布版本
+
+推送到 `main` 或手动运行 **Desktop builds** 只会构建和测试。发布新版本时，先确认待发布提交已经推送到 GitHub，再为该提交创建版本标签。例如发布 1.0.1 可执行以下命令。
+
+```sh
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+三平台全部通过后，Actions 会校验三个原始压缩包的 SHA-256，发布 Release 和校验清单，再为同一提交构建 Linux amd64 与 arm64 镜像。稳定版使用 `esunr/yizhan-studio:1.0.1`，GitHub 最新稳定版同时更新 `latest`。形如 `v1.0.1-rc.1` 的标签创建预发布版，不更新 `latest`。
+
+维护者在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置以下三项，Docker Hub 目标仓库设为 Public。
+
+| 位置 | 名称 | 值 |
+|---|---|---|
+| Variables | `DOCKERHUB_USERNAME` | `esunr` |
+| Variables | `DOCKERHUB_IMAGE` | `esunr/yizhan-studio`，不带网址或版本号 |
+| Secrets | `DOCKERHUB_TOKEN` | 在 Docker Hub 创建的 Read & Write 访问令牌 |
+
+配置缺失时只构建镜像，不会推送。配置完成后，打开 [Docker Hub 工作流](https://github.com/EsunR/yizhan-studio/actions/workflows/docker.yml)，点击 **Run workflow**，选择 `main` 并输入已发布的标签即可补发镜像。请勿在源码、变量或日志中填写访问令牌。
 
 ## 从源码启动
 
