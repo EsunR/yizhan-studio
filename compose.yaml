@@ -1,0 +1,21 @@
+services:
+  yizhan:
+    image: ${YIZHAN_IMAGE:-yizhan:local}
+    build: .
+    user: "${YIZHAN_UID:-1000}:${YIZHAN_GID:-1000}"
+    ports:
+      - "127.0.0.1:${PORT:-3928}:${PORT:-3928}"
+    environment:
+      PORT: "${PORT:-3928}"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false

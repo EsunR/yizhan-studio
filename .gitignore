@@ -1,0 +1,20 @@
+.env
+.env.*
+!.env.example
+/.runtime/
+/artifacts/
+.build-*/
+/data/
+# Also protect legacy installations before migration.
+/.studio/
+/output/
+*.mp4
+*.srt
+*.part
+*.sqlite3*
+.DS_Store
+node_modules/
+dist/
+*.log
+
+backend/bin/
