@@ -2,7 +2,7 @@ name: Desktop builds
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -45,3 +45,18 @@ jobs:
           if-no-files-found: error
           archive: false
           retention-days: 30
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/release.yml
+
+  docker:
+    needs: release
+    uses: ./.github/workflows/docker.yml
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

@@ -1,0 +1,86 @@
+name: Docker Hub
+on:
+  workflow_call:
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published GitHub Release tag (e.g. v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency: docker-${{ inputs.version || github.ref_name }}
+    steps:
+      - name: Resolve release and Docker Hub tags
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+          IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          HAS_LOGIN: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases/tags/$VERSION" | jq -e '.draft == false'
+          commit=$(gh api "$repo/commits/$VERSION" --jq .sha)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "$commit" == "$GITHUB_SHA" ]]; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if [[ "$HAS_LOGIN" != true || -z "$IMAGE" ]]; then
+            echo "::warning::Build only. Set DOCKERHUB_IMAGE, DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to publish."
+            echo 'push=false' >> "$GITHUB_OUTPUT"
+            IMAGE=local/yizhan-studio
+          else
+            [[ "$IMAGE" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._-]*$ ]]
+            echo 'push=true' >> "$GITHUB_OUTPUT"
+          fi
+          tags="docker.io/$IMAGE:${VERSION#v}"
+          if [[ "$VERSION" != *-* && "$(gh api "$repo/releases/latest" --jq .tag_name)" == "$VERSION" ]]; then
+            tags="$tags,docker.io/$IMAGE:latest"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.commit }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.release.outputs.push == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.release.outputs.tags }}
+          push: ${{ steps.release.outputs.push == 'true' }}
+          labels: org.opencontainers.image.revision=${{ steps.release.outputs.commit }}
+          cache-from: type=gha,scope=yizhan
+          cache-to: type=gha,scope=yizhan,mode=max
+      - name: Check published architectures
+        if: steps.release.outputs.push == 'true'
+        env:
+          TAGS: ${{ steps.release.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for tag in ${TAGS//,/ }; do
+            docker buildx imagetools inspect --raw "$tag" | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture] |
+              contains(["amd64", "arm64"])'
+            echo "Published \`$tag\` for Linux amd64 and arm64." >> "$GITHUB_STEP_SUMMARY"
+          done
