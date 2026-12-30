@@ -200,6 +200,25 @@ services:
 
 要恢复仅本机访问，将 `ports` 中的 `0.0.0.0` 改回 `127.0.0.1`，将 `YIZHAN_ALLOW_LAN` 设为 `"0"`，再运行 `docker compose up -d`。
 
+### Nginx HTTPS 反向代理
+
+以下示例适用于 Nginx 在宿主机上终止 HTTPS，译站运行在同一台机器的正式环境。先通过本机工作台修改管理员初始密码。请勿直接向公网发布 3928 端口或开发服务器。
+
+1. 保持 `127.0.0.1` 端口绑定和默认关闭的局域网开关。在 `compose.yaml` 的 `services.yizhan.environment` 下添加 `YIZHAN_PUBLIC_ORIGIN: "https://studio.example.com"`，将域名替换为实际域名。使用新版 Compose 文件也可直接在 `.env` 中写入 `YIZHAN_PUBLIC_ORIGIN=https://studio.example.com`。运行 `docker compose up -d` 应用配置。源码构建后可用 `YIZHAN_PUBLIC_ORIGIN=https://studio.example.com npm start` 启动。
+2. 在已配置证书的 Nginx HTTPS `server` 中使用以下配置。按实际情况调整上游端口。若 Nginx 和译站在同一个 Docker 网络的两个容器内，可将上游改为 `http://yizhan:3928`。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3928;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+3. 检查并重载 Nginx，再从浏览器访问配置的 HTTPS 地址。应用只接受一个明确的 HTTPS 来源。若外部端口为 8443，配置应写为 `https://studio.example.com:8443`。不要附加路径、查询参数或通配符。
+
+若返回 403，请核对容器已更新到支持反代的版本、应用配置已生效、`Host` 保留了外部域名和端口，且 `X-Forwarded-Proto` 是 `https`。浏览器发送的 `Origin` 必须与配置一致，请勿在代理中覆盖或清空它。译站只接受来自本机或内网 IPv4 地址的上游连接。可查阅 [Nginx 请求头转发说明](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)。
+
 ### 推送到镜像仓库
 
 登录目标仓库，把示例中的域名、命名空间及版本号改成自己的。以下命令发布刚构建的单架构镜像。

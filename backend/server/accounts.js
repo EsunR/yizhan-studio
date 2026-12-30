@@ -97,7 +97,12 @@ export async function installAccounts(app, port, canDisable) {
     fs.writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
   }
   const cookie = 'yizhan_' + port;
-  const cookieOpts = { httpOnly: true, sameSite: 'strict', path: '/' };
+  const cookieOpts = (res) => ({
+    httpOnly: true,
+    sameSite: 'strict',
+    path: '/',
+    secure: res.locals.viaProxy,
+  });
   const lookup = db.prepare(
     'SELECT ' +
       userColumns +
@@ -108,7 +113,7 @@ export async function installAccounts(app, port, canDisable) {
     const token = randomBytes(32).toString('hex');
     db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
     db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token), id, Date.now() + lifetime);
-    res.cookie(cookie, token, { ...cookieOpts, maxAge: lifetime });
+    res.cookie(cookie, token, { ...cookieOpts(res), maxAge: lifetime });
     res.json(profile(who(id)));
   }
   // Keep simultaneous memory-intensive password checks bounded.
@@ -134,7 +139,7 @@ export async function installAccounts(app, port, canDisable) {
     const attempt = { name: username.toLowerCase(), time: now };
     attempts.push(attempt);
     const user = db
-      .prepare('SELECT id, salt, hash FROM users WHERE username=? AND disabled=0')
+      .prepare('SELECT id, salt, hash, must_change FROM users WHERE username=? AND disabled=0')
       .get(username);
     const result = await passwordWork(() => hash(password, user?.salt ?? randomBytes(16)));
     check(
@@ -185,6 +190,11 @@ export async function installAccounts(app, port, canDisable) {
       '请填写用户名和密码',
     );
     const user = await verify(username.trim(), password);
+    check(
+      !res.locals.viaProxy || user.id !== 1 || !user.must_change,
+      '请先在本机修改管理员初始密码',
+      403,
+    );
     session(res, user.id);
   });
   app.use(['/api', '/elnino-voice'], (req, res, next) => {
@@ -204,7 +214,7 @@ export async function installAccounts(app, port, canDisable) {
   app.get('/api/auth/me', (req, res) => res.json(req.user));
   app.post('/api/auth/logout', (req, res) => {
     db.prepare('DELETE FROM sessions WHERE token=?').run(req.sessionId);
-    res.clearCookie(cookie, cookieOpts).json({ ok: true });
+    res.clearCookie(cookie, cookieOpts(res)).json({ ok: true });
   });
   app.post('/api/auth/password', async (req, res) => {
     const { currentPassword, password } = req.body ?? {};

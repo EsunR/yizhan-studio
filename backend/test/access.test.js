@@ -47,3 +47,44 @@ test('容器端口转发保留本地访问，开启后才接受宿主机内网 I
   assert.ok(lan.accepts(forwarded));
   assert.ok(!lan.accepts(request('203.0.113.1:3928', '172.17.0.2', '172.17.0.1')));
 });
+
+test('HTTPS 反代只接受显式配置的 Host、协议和同源请求，不改变监听地址', () => {
+  const host = 'studio.example.com:8443';
+  const origin = 'https://' + host;
+  const proxy = request(host, '172.17.0.2', '172.17.0.1', origin);
+  proxy.headers['x-forwarded-proto'] = 'https';
+  const env = { YIZHAN_PUBLIC_ORIGIN: origin + '/' };
+  assert.equal(networkAccess(3928, env).listenHost, '127.0.0.1');
+  assert.ok(!networkAccess(3928, { YIZHAN_ALLOW_LAN: '1' }).accepts(proxy));
+  const { accepts } = networkAccess(3928, { ...env, YIZHAN_CONTAINER: '1' });
+  const allowed = (headers) => accepts({ ...proxy, headers: { ...proxy.headers, ...headers } });
+  assert.ok(allowed({}));
+  assert.ok(allowed({ origin: undefined }));
+  assert.ok(!allowed({ origin: 'http://' + host }));
+  assert.ok(!allowed({ origin: 'https://other.example.com' }));
+  assert.ok(!allowed({ origin: 'null' }));
+  assert.ok(!allowed({ host: 'studio.example.com' }));
+  assert.ok(!allowed({ host: 'other.example.com', 'x-forwarded-host': host }));
+  assert.ok(!allowed({ 'x-forwarded-proto': 'http' }));
+  assert.ok(!allowed({ 'x-forwarded-proto': undefined }));
+  assert.ok(!allowed({ 'x-forwarded-proto': 'https,http' }));
+  assert.ok(!accepts({ ...proxy, socket: { remoteAddress: '203.0.113.1' } }));
+  assert.ok(accepts(request('localhost:3928')));
+});
+
+test('无效的反代地址在启动时拒绝', () => {
+  for (const value of [
+    '*',
+    'http://example.com',
+    'https://*.example.com',
+    'https://user@host',
+    'https://example.com/app',
+    'https://example.com:99999',
+    'https://example.com?test',
+  ]) {
+    assert.throws(
+      () => networkAccess(3928, { YIZHAN_PUBLIC_ORIGIN: value }),
+      /YIZHAN_PUBLIC_ORIGIN/,
+    );
+  }
+});

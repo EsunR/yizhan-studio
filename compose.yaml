@@ -8,6 +8,7 @@ services:
     environment:
       PORT: "${PORT:-3928}"
       YIZHAN_ALLOW_LAN: "${YIZHAN_ALLOW_LAN:-0}"
+      YIZHAN_PUBLIC_ORIGIN: "${YIZHAN_PUBLIC_ORIGIN:-}"
     volumes:
       - type: bind
         source: ./data

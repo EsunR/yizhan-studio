@@ -23,6 +23,7 @@ const server = createServer({ shouldUpgradeCallback: (req) => dev && lan && acce
 app.disable('x-powered-by');
 app.use((req, res, next) => {
   if (!accepts(req)) return res.status(403).end();
+  res.locals.viaProxy = req.headers['x-forwarded-proto'] === 'https';
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('X-Studio') !== 'local')
     return res.status(403).end();
   res.set({

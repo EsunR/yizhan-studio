@@ -108,6 +108,10 @@ Docker 用户可直接修改 `compose.yaml`，将 `ports` 中的 `127.0.0.1` 改
 
 同一局域网的设备可用浏览器打开 `http://192.168.1.20:3928`，将示例 IP 换成运行译站的电脑的内网 IPv4 地址。关闭时，取消 `YIZHAN_ALLOW_LAN` 或设为 `0` 并重启服务。Docker 用户还需将端口绑定改回 `127.0.0.1`，再运行 `docker compose up -d`。
 
+## Nginx HTTPS 反向代理（可选）
+
+使用公网域名时，先在本机修改管理员初始密码。将 `YIZHAN_PUBLIC_ORIGIN` 设为浏览器使用的完整 HTTPS 来源，例如 `https://studio.example.com`。Nginx 需要保留原始 `Host` 和 `Origin`，并设置 `X-Forwarded-Proto`。同机部署可保持默认的本机端口绑定，无需开启局域网访问。详见 [Nginx 配置与 403 排查](docs/advanced.md#nginx-https-反向代理)。
+
 ## AI Agent 调用指南
 
 用上面任意一种方式启动译站后，就可以通过 [`yizhan-video` Skill](https://github.com/EsunR/yizhan-studio/tree/main/skills/yizhan-video) 让 AI Agent 转译视频、查询进度和费用、下载成片或投稿到 B 站。

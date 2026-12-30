@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createServer } from 'node:net';
+import { request } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -39,6 +40,7 @@ test('首次改密、会话注销、用户隔离及独立的 OpenAI 设置', asy
     YIZHAN_DEV: '0',
     YIZHAN_CONTAINER: '0',
     YIZHAN_ALLOW_LAN: '0',
+    YIZHAN_PUBLIC_ORIGIN: 'https://studio.example.com',
     OPENAI_API_KEY: 'ignore-me',
   };
   fs.writeFileSync(path.join(home, '.env'), 'OPENAI_API_KEY=ignore-me');
@@ -82,6 +84,23 @@ test('首次改密、会话注销、用户隔离及独立的 OpenAI 设置', asy
   }
   const login = (username, password, status) =>
     call('auth/login', '', { username, password }, status);
+  function proxyLogin(password, origin = env.YIZHAN_PUBLIC_ORIGIN) {
+    return new Promise((resolve, reject) => {
+      const headers = {
+        Host: 'studio.example.com',
+        Origin: origin,
+        'X-Forwarded-Proto': 'https',
+        'X-Studio': 'local',
+        'Content-Type': 'application/json',
+      };
+      const req = request(base + 'auth/login', { method: 'POST', headers }, (res) => {
+        res.resume();
+        resolve(res);
+      });
+      req.on('error', reject);
+      req.end(JSON.stringify({ username: 'admin', password }));
+    });
+  }
   const change = (cookie, currentPassword, password) =>
     call('auth/password', cookie, { currentPassword, password });
   const key = (cookie, apiKey) => call('settings/openai', cookie, { apiKey }, 200, 'PUT');
@@ -101,11 +120,16 @@ test('首次改密、会话注销、用户隔离及独立的 OpenAI 设置', asy
   await call('login', '', {}, 401);
   await call('tasks/' + id + '/poster', '', null, 401);
   await login('admin', 'wrong', 401);
+  assert.equal((await proxyLogin('admin')).statusCode, 403);
   const first = await login('admin', 'admin');
   assert.equal(first.data.mustChangePassword, true);
   await call('state', first.cookie, null, 403);
   await call('settings/tokens', first.cookie, { name: 'blocked' }, 403);
   const admin = (await change(first.cookie, 'admin', 'not-default-01')).cookie;
+  assert.equal((await proxyLogin('not-default-01', 'https://other.example.com')).statusCode, 403);
+  const proxied = await proxyLogin('not-default-01');
+  assert.equal(proxied.statusCode, 200);
+  assert.match(proxied.headers['set-cookie'][0], /HttpOnly.*Secure.*SameSite=Strict/);
   await call('auth/me', first.cookie, null, 401);
   assert.equal((await call('state', admin)).data.tasks[0].id, id);
   assert.equal(fs.readdirSync(path.join(studio, 'backups')).length, 1);
