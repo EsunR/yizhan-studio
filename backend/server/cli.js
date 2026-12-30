@@ -4,15 +4,16 @@ import { createReadStream } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { videoId } from './db.js';
-import { voices } from '../../shared/voices.js';
-import { outputDir } from './paths.js';
+import { defaultVoice, voices } from '../../shared/voices.js';
+import { workspacePaths } from './paths.js';
 import { run } from './pipeline.js';
 
 process.umask(0o077);
 const help =
   'node backend/server/cli.js [YouTube 链接 | --local 视频] [-r 1080p] [--voice ' +
   voices.join('|') +
-  '] [--preview --start 秒] [--jobs 1-8] [--render-again] [-o 输出目录] [--font 中文字体]';
+  '] [--preview --start 秒] [--jobs 1-8] [--render-again] [-o 输出目录] [--font 中文字体]' +
+  `\n默认音色为 ${defaultVoice}（智能定制音色）`;
 async function main() {
   const str = { type: 'string' },
     flag = { type: 'boolean' };
@@ -21,17 +22,20 @@ async function main() {
     options: {
       help: { ...flag, short: 'h' },
       resolution: { ...str, short: 'r', default: '1080' },
-      voice: { ...str, default: 'cedar' },
+      voice: { ...str, default: defaultVoice },
       local: str,
       preview: flag,
       start: { ...str, default: '0' },
       jobs: { ...str, default: '4' },
       font: str,
       'render-again': flag,
-      output: { ...str, short: 'o', default: outputDir },
+      output: { ...str, short: 'o' },
+      'user-id': { ...str, default: '1' },
     },
   });
   if (v.help) return console.log(help);
+  const userId = Number(v['user-id']);
+  const workspace = workspacePaths(userId);
   const r = v.resolution.toLowerCase().replace(/p$/, '');
   const resolution = { '2k': 1440, '4k': 2160, '8k': 4320 }[r] ?? Number(r);
   const start = Number(v.start),
@@ -71,7 +75,8 @@ async function main() {
   await run({
     vid,
     local,
-    output: path.resolve(v.output),
+    userId,
+    output: path.resolve(v.output ?? workspace.output),
     resolution,
     voice: v.voice,
     preview: v.preview,

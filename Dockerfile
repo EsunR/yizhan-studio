@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/var/cache/debs,sharing=locked \
 COPY package.json package-lock.json ./
 COPY frontend/package.json ./frontend/
 COPY backend/package.json ./backend/
+COPY cli/package.json ./cli/
 RUN --mount=type=cache,target=/root/.npm \
     npm_package_config_node_gyp_nodedir=/usr/local npm ci --install-strategy=nested \
     --include=dev --include=optional --no-audit --no-fund --prefer-offline \

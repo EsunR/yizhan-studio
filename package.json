@@ -1,7 +1,7 @@
 {
   "name": "yizhan-studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -10,14 +10,16 @@
     "build": "node scripts/build.js",
     "dev": "node scripts/dev.js",
     "start": "node dist/backend/server/main.js",
-    "test": "npm test -w backend",
+    "test": "npm test -w backend && npm test -w cli",
+    "cli": "node cli/bin/yizhan.js",
     "transcribe": "node backend/server/cli.js",
-    "lint": "eslint backend/server backend/test frontend/*.js shared scripts",
+    "lint": "eslint backend/server backend/test frontend/*.js shared scripts cli",
     "tools": "node scripts/tools.js"
   },
   "workspaces": [
     "frontend",
-    "backend"
+    "backend",
+    "cli"
   ],
   "devDependencies": {
     "prettier": "3.10.3",

@@ -143,14 +143,14 @@ onBeforeUnmount(() => {
   <section class="dubbing">
     <div class="title">配音模式</div>
     <div class="mode" role="group" aria-label="配音模式">
-      <button type="button" :aria-pressed="adaptive" @click="voice = 'adaptive'">
-        <AudioLines />原声自适应
-      </button>
       <button type="button" :aria-pressed="custom" @click="voice = 'custom'">
         <Sparkles />智能定制音色
       </button>
       <button type="button" :aria-pressed="!adaptive && !custom" @click="voice = manual">
         <SlidersHorizontal />手动选择音色
+      </button>
+      <button type="button" :aria-pressed="adaptive" @click="voice = 'adaptive'">
+        <AudioLines />原声自适应
       </button>
     </div>
     <p v-if="adaptive">

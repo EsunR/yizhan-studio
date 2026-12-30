@@ -155,7 +155,10 @@ async function preview(api, url, root, folder, work, opts) {
     await processVideo(api, file, work, root, opts, pcm);
   console.log('试听目录  ' + dest);
 }
-export async function run(opts, makeApi = (ledger, voice) => new OpenAI(ledger, voice)) {
+export async function run(
+  opts,
+  makeApi = (ledger, voice) => new OpenAI(ledger, voice, undefined, opts.userId),
+) {
   const { output, vid, local, resolution, voice, start } = opts;
   const root = path.join(output, vid),
     folder = path.join(root, local ? 'original' : resolution + 'p');

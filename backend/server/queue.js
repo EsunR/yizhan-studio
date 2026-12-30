@@ -4,6 +4,9 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { check } from './db.js';
+import { Categories } from './categories.js';
+import { generateMetadata, validateCategory } from './post-metadata.js';
+import { removeAssets } from './remove-assets.js';
 import { UploadVerification } from './verification.js';
 import { stopWorker, workerOptions } from './worker-process.js';
 
@@ -63,11 +66,14 @@ export function taskTitles(task, file) {
 }
 
 export class Queue {
-  constructor(store, bili, folder, output = outputDir) {
+  constructor(store, bili, folder, output = outputDir, userId = 1) {
+    this.userId = userId;
     this.output = output;
     this.store = store;
     this.bili = bili;
     this.folder = folder;
+    this.categories = new Categories(bili, folder);
+    this.metadataJobs = new Map();
     this.posterJobs = new Map();
     this.challenges = new Map();
     this.verified = new Map();
@@ -86,7 +92,7 @@ export class Queue {
       poster: path.join(this.folder, t.id + '.jpg'),
     };
     // Older installations kept imported media beside the launch scripts.
-    if (t.imported) {
+    if (t.imported && this.userId === 1) {
       for (const [key, name] of Object.entries(legacy)) {
         if (!fs.existsSync(files[key])) files[key] = path.join(root, name);
       }
@@ -179,6 +185,32 @@ export class Queue {
       return { ...t, auto: !!t.auto, available, url: urlFor(t.video) };
     });
   }
+  deleteTask(id, previews) {
+    this.store.deleteTask(id, (task, siblings, posts) => {
+      check(
+        !this.metadataJobs.has(task.video) &&
+          this.active?.video !== task.video &&
+          !siblings.some((s) => s.status === 'running'),
+        '同一视频仍在处理，请稍后再试',
+        409,
+      );
+      check(!this.posterJobs.has(id), '封面正在生成，请稍后再试', 409);
+      check(
+        !previews.child || previews.job?.video !== task.video,
+        '此视频正在生成试听，请稍后再试',
+        409,
+      );
+      try {
+        removeAssets(this, previews, task, siblings, posts, legacy);
+      } catch (error) {
+        if (error.status) throw error;
+        throw Object.assign(new Error('本地文件清理失败，请检查权限或文件占用后重试'), {
+          status: 409,
+          cause: error,
+        });
+      }
+    });
+  }
   cancel(t) {
     check(['queued', 'running'].includes(t.status), '任务已结束', 409);
     this.store.set('tasks', t.id, { status: 'cancelled', stage: '已取消', auto: null });
@@ -197,6 +229,8 @@ export class Queue {
       process.execPath,
       [
         worker,
+        '--user-id',
+        String(this.userId),
         urlFor(t.video),
         '-r',
         String(t.resolution),
@@ -207,7 +241,7 @@ export class Queue {
       ],
       { cwd: root, ...workerOptions },
     );
-    this.active = { id: t.id, child };
+    this.active = { id: t.id, video: t.video, child };
     let failure = '处理失败，请检查网络、磁盘和 Node.js 环境。',
       progress = 0;
     const onLine = (line) => {
@@ -310,6 +344,28 @@ export class Queue {
       this.verifying.delete(id);
     }
   }
+  async metadata(task, config) {
+    check(task.status === 'ready', '请在转录完成后生成分区和标签', 409);
+    const items = await this.categories.list();
+    validateCategory(config, items);
+    if (config.tid && config.tags) return config;
+    check(this.store.get(task.id), '任务已删除', 404);
+    check(
+      !this.metadataJobs.has(task.video) && this.active?.video !== task.video,
+      '同一视频正在处理，请稍后再试',
+      409,
+    );
+    const job = generateMetadata(task, this.files(task), config, items, this.userId, this.store);
+    this.metadataJobs.set(task.video, job);
+    try {
+      return await job;
+    } catch (e) {
+      if (e.status && e.status < 500) throw e;
+      check(false, '自动生成失败，请检查 OpenAI 设置后重试，或手动填写分区和标签', 422);
+    } finally {
+      this.metadataJobs.delete(task.video);
+    }
+  }
   async send(post) {
     const verification = this.verified.get(post.id);
     this.verified.delete(post.id);
@@ -320,14 +376,36 @@ export class Queue {
         status: 'failed',
         error: '找不到中文成片，尚未上传。',
       });
+    const pending = () =>
+      this.store.posts().some((p) => p.id === post.id && p.status === 'pending');
     const account = await this.bili.refresh();
-    if (!this.store.posts().some((p) => p.id === post.id && p.status === 'pending')) return;
+    if (!pending()) return;
     if (this.bili.session || account.status !== 'online' || account.uid !== post.uid)
       return this.store.set('posts', post.id, {
         status: 'failed',
         error: '登录失效或账号已切换，尚未上传。请重新登录并确认投稿。',
       });
-    this.store.set('posts', post.id, { status: 'sending' });
+    const version = this.bili.version;
+    try {
+      post.config = await this.metadata(t, post.config);
+      if (!pending()) return;
+      check(
+        version === this.bili.version &&
+          !this.bili.session &&
+          (!this.bili.state ||
+            (this.bili.state.status === 'online' && this.bili.state.uid === post.uid)),
+        '登录已变更，请重新确认投稿账号',
+        409,
+      );
+    } catch (e) {
+      if (pending())
+        this.store.set('posts', post.id, {
+          status: 'failed',
+          error: (e.status ? e.message : '无法准备分区和标签') + '，尚未上传。',
+        });
+      return;
+    }
+    this.store.set('posts', post.id, { status: 'sending', config: JSON.stringify(post.config) });
     try {
       const receipt = await this.bili.submit(file, post.config, urlFor(t.video), verification);
       this.store.set('posts', post.id, { status: 'submitted', receipt });
@@ -368,6 +446,10 @@ export class Queue {
           .reverse()
           .find((t) => t.status === 'queued');
         if (!t) break;
+        if (this.metadataJobs.has(t.video)) {
+          await this.metadataJobs.get(t.video).catch(() => {});
+          continue;
+        }
         try {
           await this.work(t);
         } catch (e) {

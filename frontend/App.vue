@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import {
   PanelsTopLeft,
   Send,
@@ -23,19 +23,31 @@ import {
   ArrowRight,
   Clapperboard,
   TriangleAlert,
+  Settings,
+  KeyRound,
+  Trash2,
+  ImageOff,
+  Sparkles,
 } from '@lucide/vue';
 import { api, file, time, date, statuses, labels } from './api.js';
 import Player from './Player.vue';
 import Verification from './Verification.vue';
 import DubPicker from './DubPicker.vue';
-import { voiceName } from '../shared/voices.js';
+import CategoryPicker from './CategoryPicker.vue';
+import { fallbackCategories } from '../shared/categories.js';
+import UserSettings from './UserSettings.vue';
+const props = defineProps({ user: Object });
+const emit = defineEmits(['profile', 'logout']);
+import { defaultVoice, voiceName } from '../shared/voices.js';
 import { postTitle, titleBody, titleLimit, titlePrefix } from '../shared/titles.js';
 const player = ref(null);
 const tasks = ref([]),
   posts = ref([]),
   account = ref({ status: 'offline' }),
   selected = ref(null);
-const tab = ref(location.hash === '#posts' ? 'posts' : 'tasks'),
+const tab = ref(
+    location.hash === '#posts' ? 'posts' : location.hash === '#settings' ? 'settings' : 'tasks',
+  ),
   modal = ref(''),
   notice = ref(''),
   network = ref(false),
@@ -48,6 +60,22 @@ const qr = ref({}),
   resolveId = ref(''),
   receipt = ref('');
 const ready = computed(() => account.value.status === 'online');
+const categories = ref(fallbackCategories);
+const generating = ref(false);
+const needsMetadata = computed(() => !form.value.tid || !/[^\s,，]/.test(form.value.tags || ''));
+const categoryNames = computed(
+  () => new Map(categories.value.map((c) => [c.id, c.parent + ' · ' + c.name])),
+);
+watch(
+  () => account.value.uid,
+  async (uid) => {
+    form.value.confirmed = false;
+    categories.value = fallbackCategories;
+    if (!uid) return;
+    const items = await api('categories').catch(() => fallbackCategories);
+    if (account.value.uid === uid) categories.value = items;
+  },
+);
 const titleLength = computed(() => [...titleBody(form.value.title)].length);
 const verification = ref(null);
 const displayed = new Set();
@@ -79,6 +107,40 @@ const active = computed(() => tasks.value.find((t) => t.id === selected.value) |
 const currentPost = computed(() =>
   posts.value.find((p) => p.task === active.value?.id && p.status !== 'failed'),
 );
+const deleteTarget = ref(null);
+const missingCovers = ref(new Set());
+const byId = computed(() => new Map(tasks.value.map((t) => [t.id, t])));
+function hasCover(id) {
+  const available = byId.value.get(id)?.available;
+  return (available?.original || available?.dubbed) && !missingCovers.value.has(id);
+}
+const deleteBlock = computed(() => {
+  const t = byId.value.get(deleteTarget.value?.id);
+  if (!t) return '此任务已删除。';
+  if (['running', 'queued'].includes(t.status)) return '请先取消转录任务，再删除本地文件。';
+  const post = posts.value.find(
+    (p) => p.task === t.id && !['submitted', 'failed'].includes(p.status),
+  );
+  if (post) return '请先在「投稿记录」中处理' + labels[post.status] + '的稿件。';
+  return '';
+});
+function confirmDelete() {
+  player.value?.pause();
+  deleteTarget.value = active.value;
+  open('delete');
+}
+async function deleteTask() {
+  if (deleteBlock.value) return;
+  const id = deleteTarget.value.id;
+  await act(async () => {
+    await api('tasks/' + encodeURIComponent(id), null, 'DELETE');
+    tasks.value = tasks.value.filter((t) => t.id !== id);
+    selected.value = visible.value[0]?.id || tasks.value[0]?.id;
+    modal.value = '';
+    deleteTarget.value = null;
+    toast('任务和本地文件已删除，投稿记录已保留');
+  });
+}
 const previewCost = ref(0),
   previewWorking = ref(false);
 const totalCost = computed(() =>
@@ -99,18 +161,23 @@ async function load() {
   try {
     const data = await api('state');
     if (run !== seq) return;
+    if (props.user.hasApiKey !== data.hasApiKey)
+      emit('profile', { ...props.user, hasApiKey: data.hasApiKey });
     tasks.value = data.tasks;
     previewCost.value = data.previewCost || 0;
     posts.value = data.posts;
     account.value = data.account;
     const waiting = posts.value.filter(
       (p) =>
-        p.status === 'verification' && p.uid === account.value.uid && p.config.visibility === 'private',
+        p.status === 'verification' &&
+        p.uid === account.value.uid &&
+        p.config.visibility === 'private',
     );
     if (modal.value === 'verification' && !waiting.some((p) => p.id === verification.value?.id))
       modal.value = '';
     const next = waiting.find((p) => !displayed.has(p.id + ':' + p.updated));
-    if (next && !modal.value && !busy.value && ready.value) showVerification(next);
+    if (next && tab.value !== 'settings' && !modal.value && !busy.value && ready.value)
+      showVerification(next);
     network.value = false;
     if (!selected.value) selected.value = tasks.value[0]?.id;
   } catch {
@@ -153,11 +220,11 @@ const draft = () => ({
   taskName: '',
   title: '',
   resolution: 1080,
-  voice: 'adaptive',
+  voice: defaultVoice,
   automatic: false,
-  visibility: 'private',
-  tid: 231,
-  tags: '科技,技术分享',
+  visibility: 'public',
+  tid: 0,
+  tags: '',
   description: '',
   confirmed: false,
 });
@@ -178,8 +245,28 @@ function compare() {
 function publish() {
   const failed = posts.value.find((p) => p.task === active.value.id && p.status === 'failed');
   const title = failed?.config.title || active.value.zhTitle || '';
-  form.value = { ...draft(), ...failed?.config, title: titleBody(postTitle(title)) };
+  form.value = {
+    ...draft(),
+    ...failed?.config,
+    taskId: active.value.id,
+    title: titleBody(postTitle(title)),
+  };
   open('publish');
+}
+async function suggest() {
+  if (busy.value || !needsMetadata.value) return;
+  const f = form.value;
+  f.confirmed = false;
+  generating.value = true;
+  await act(async () => {
+    const { title, tid, tags } = f;
+    const result = await api('tasks/' + f.taskId + '/suggest', { post: { title, tid, tags } });
+    if (form.value !== f || modal.value !== 'publish') return;
+    f.tid = result.tid;
+    f.tags = result.tags;
+    f.confirmed = false;
+  });
+  generating.value = false;
 }
 function retryPost(p) {
   selected.value = p.task;
@@ -199,8 +286,15 @@ async function submit() {
     sending = !isNew || f.automatic;
   if (isNew && previewWorking.value) return;
   if (sending && (!ready.value || !f.confirmed)) return;
+  if (!isNew && (needsMetadata.value || f.taskId !== active.value?.id)) return;
   const post = sending
-    ? { title: f.title, tid: f.tid, tags: f.tags, description: f.description, visibility: f.visibility }
+    ? {
+        title: f.title,
+        tid: f.tid,
+        tags: f.tags,
+        description: f.description,
+        visibility: f.visibility,
+      }
     : null;
   await act(async () => {
     if (isNew) {
@@ -217,7 +311,7 @@ async function submit() {
       select(result.id);
       toast('任务已加入队列');
     } else {
-      await api('tasks/' + active.value.id + '/publish', { post, uid: account.value.uid });
+      await api('tasks/' + f.taskId + '/publish', { post, uid: account.value.uid });
       tab.value = 'posts';
       toast('已加入投稿队列');
     }
@@ -297,7 +391,12 @@ onBeforeUnmount(() => {
         <button :class="{ active: tab === 'tasks' }" @click="tab = 'tasks'">
           <PanelsTopLeft />转录工作台
         </button>
-        <button :class="{ active: tab === 'posts' }" @click="tab = 'posts'"><History />投稿记录</button>
+        <button :class="{ active: tab === 'posts' }" @click="tab = 'posts'">
+          <History />投稿记录
+        </button>
+        <button :class="{ active: tab === 'settings' }" @click="tab = 'settings'">
+          <Settings />设置
+        </button>
       </nav>
       <div class="right">
         <span class="connection" :class="{ bad: network }"
@@ -329,10 +428,20 @@ onBeforeUnmount(() => {
   </header>
   <main class="frame">
     <div v-if="network" class="warning"><CircleAlert />无法连接本地服务，正在重连</div>
-    <template v-if="tab === 'tasks'">
+    <UserSettings
+      v-if="tab === 'settings'"
+      :user="user"
+      @profile="emit('profile', $event)"
+      @logout="emit('logout')"
+      @notice="toast"
+    />
+    <template v-else-if="tab === 'tasks'">
       <div class="heading">
         <h1>转录工作台</h1>
-        <button class="btn primary" @click="create"><Plus />新建任务</button>
+        <button v-if="user.hasApiKey" class="btn primary" @click="create"><Plus />新建任务</button>
+        <button v-else class="btn primary" @click="tab = 'settings'">
+          <KeyRound />设置 API Key
+        </button>
       </div>
       <div class="workspace">
         <aside>
@@ -396,7 +505,9 @@ onBeforeUnmount(() => {
             <h3><AudioLines />转录概览</h3>
             <div class="totals">
               <div>
-                已完成任务<b>{{ tasks.filter((t) => t.status === 'ready').length }}<span> 个</span></b>
+                已完成任务<b
+                  >{{ tasks.filter((t) => t.status === 'ready').length }}<span> 个</span></b
+                >
               </div>
               <div>
                 API 费用估算<b>{{ formatCost(totalCost) }}</b>
@@ -430,9 +541,14 @@ onBeforeUnmount(() => {
                   >约 {{ formatCost(active.cost) }}</span
                 >
               </div>
-              <button v-if="active.available.original" class="link compare" @click="compare">
-                <AudioLines />试听其他配音
-              </button>
+              <div class="task-tools">
+                <button v-if="active.available.original" class="link" @click="compare">
+                  <AudioLines />试听其他配音
+                </button>
+                <button class="link delete-task" :disabled="busy" @click="confirmDelete">
+                  <Trash2 />删除任务
+                </button>
+              </div>
             </div>
             <button v-if="currentPost" class="btn soft" @click="tab = 'posts'">
               <Send />{{ labels[currentPost.status] }}<ChevronRight />
@@ -458,7 +574,8 @@ onBeforeUnmount(() => {
             <div>
               <LoaderCircle v-if="active.status === 'running'" class="spin" />{{ active.stage
               }}<span v-if="active.auto"
-                >完成后自动投稿 <button class="link" @click="taskAction('manual')">关闭</button></span
+                >完成后自动投稿
+                <button class="link" @click="taskAction('manual')">关闭</button></span
               ><b>{{ active.progress }}%</b>
             </div>
             <progress :value="active.progress" max="100" />
@@ -483,8 +600,19 @@ onBeforeUnmount(() => {
         <section v-else class="card empty">
           <Clapperboard />
           <h2>从一条 YouTube 链接开始</h2>
-          <p>添加视频，生成普通话配音和中文字幕</p>
-          <button class="btn primary" @click="create"><Plus />新建任务</button>
+          <p>
+            {{
+              user.hasApiKey
+                ? '添加视频，生成普通话配音和中文字幕'
+                : '先在设置中添加自己的 OpenAI API Key'
+            }}
+          </p>
+          <button v-if="user.hasApiKey" class="btn primary" @click="create">
+            <Plus />新建任务
+          </button>
+          <button v-else class="btn primary" @click="tab = 'settings'">
+            前往设置 <ArrowRight />
+          </button>
         </section>
       </div>
     </template>
@@ -507,13 +635,26 @@ onBeforeUnmount(() => {
           <button class="btn" @click="tab = 'tasks'">返回工作台 <ArrowRight /></button>
         </div>
         <article v-for="p of posts" :key="p.id">
-          <button class="thumb" @click="jumpPost(p)">
-            <img :src="'/api/tasks/' + p.task + '/poster'" />
+          <button
+            v-if="hasCover(p.task)"
+            class="thumb"
+            aria-label="查看原任务"
+            @click="jumpPost(p)"
+          >
+            <img
+              :src="'/api/tasks/' + p.task + '/poster'"
+              alt=""
+              @error="missingCovers.add(p.task)"
+            />
           </button>
+          <div v-else class="thumb cover-placeholder">
+            <ImageOff aria-hidden="true" />{{ byId.has(p.task) ? '暂无封面' : '任务已删除' }}
+          </div>
           <div class="grow">
-            <button @click="jumpPost(p)">
+            <button v-if="byId.has(p.task)" @click="jumpPost(p)">
               <strong>{{ p.config.title }}</strong>
             </button>
+            <strong v-else>{{ p.config.title }}</strong>
             <p>
               {{ p.account }} · {{ p.automatic ? '自动投稿' : '手动投稿' }} ·
               {{
@@ -524,6 +665,14 @@ onBeforeUnmount(() => {
                   : '公开'
               }}
               · {{ date(p.created) }}
+            </p>
+            <p v-if="p.config.tid || p.config.tags" class="post-metadata">
+              {{
+                p.config.tid
+                  ? categoryNames.get(p.config.tid) || '分区 ' + p.config.tid
+                  : '自动选择'
+              }}
+              <template v-if="p.config.tags"> · {{ p.config.tags.split(',').join('、') }}</template>
             </p>
             <p v-if="p.error">{{ p.error }}</p>
             <p class="err" v-if="p.visibilityCheck === 'mismatch'">
@@ -561,7 +710,11 @@ onBeforeUnmount(() => {
           <span v-else-if="p.status === 'verification'">请登录原账号</span>
           <button
             class="btn"
-            v-if="p.status === 'failed' && posts.find((row) => row.task === p.task)?.id === p.id"
+            v-if="
+              byId.has(p.task) &&
+              p.status === 'failed' &&
+              posts.find((row) => row.task === p.task)?.id === p.id
+            "
             @click="retryPost(p)"
           >
             重新投稿
@@ -588,11 +741,41 @@ onBeforeUnmount(() => {
               login: '登录哔哩哔哩',
               account: 'B 站账号',
               resolve: '核实投稿结果',
+              delete: '删除任务',
               verification: 'B 站投稿安全验证',
             }[modal]
           }}
         </h2>
         <button :disabled="busy" aria-label="关闭" @click="close"><X /></button>
+      </div>
+      <div v-if="modal === 'delete'" class="delete-dialog">
+        <div class="delete-target">
+          <strong>{{ deleteTarget.title }}</strong>
+          <p>
+            {{ deleteTarget.resolution }}P · {{ voiceName(deleteTarget.voice) }} ·
+            {{ deleteTarget.video }}
+          </p>
+        </div>
+        <p v-if="deleteBlock">{{ deleteBlock }}</p>
+        <template v-else>
+          <p>
+            将永久删除此任务及其本地成片、字幕、校验报告和封面。原片、试听、音色和缓存仅在没有其他任务使用时清理。
+          </p>
+          <p>投稿记录和 B 站稿件会保留，记录中将显示占位封面。</p>
+        </template>
+        <footer>
+          <button class="btn" :disabled="busy" @click="close">
+            {{ deleteBlock ? '关闭' : '取消' }}
+          </button>
+          <button
+            v-if="!deleteBlock"
+            class="btn confirm-delete"
+            :disabled="busy"
+            @click="deleteTask"
+          >
+            <Trash2 />{{ busy ? '删除中…' : '确认删除' }}
+          </button>
+        </footer>
       </div>
       <Verification
         v-if="modal === 'verification'"
@@ -600,7 +783,11 @@ onBeforeUnmount(() => {
         @resumed="resumed"
         @dismiss="close"
       />
-      <form v-if="['create', 'publish'].includes(modal)" @submit.prevent="submit">
+      <form
+        v-if="['create', 'publish'].includes(modal)"
+        :class="{ 'manual-publish': modal === 'publish' }"
+        @submit.prevent="submit"
+      >
         <template v-if="modal === 'create'">
           <div class="pair task-source">
             <label
@@ -670,6 +857,7 @@ onBeforeUnmount(() => {
               <span>{{ titlePrefix }}</span>
               <textarea
                 id="post-title"
+                :disabled="generating"
                 aria-label="投稿标题"
                 rows="2"
                 v-model="form.title"
@@ -690,18 +878,48 @@ onBeforeUnmount(() => {
             <span>投稿账号 · {{ account.name }}</span
             ><small>UID {{ account.uid }}</small>
           </div>
-          <div class="pair">
-            <label
-              >投稿分区<select v-model="form.tid">
-                <option :value="231">计算机技术</option>
-                <option :value="230">软件应用</option>
-                <option :value="201">科学科普</option>
-                <option :value="95">数码</option>
-                <option :value="232">设计 · 创意</option>
-              </select></label
-            >
-            <label>标签（逗号分隔）<input v-model="form.tags" required /></label>
+          <div class="metadata-note">
+            <p v-if="form.automatic">
+              成片后，AI 会根据标题和最多 2000 字文稿补齐分区与标签。已填写的内容将保留。
+            </p>
+            <template v-else>
+              <p aria-live="polite">
+                {{
+                  needsMetadata
+                    ? 'AI 根据标题和最多 2000 字文稿补齐空缺项，按用量计费。'
+                    : '分区和标签已填写，可直接修改，确认后再投稿。'
+                }}
+              </p>
+              <button
+                type="button"
+                class="btn soft"
+                :disabled="busy || !needsMetadata"
+                @click="suggest"
+              >
+                <LoaderCircle v-if="generating" class="spin" /><Sparkles v-else />{{
+                  generating ? '生成中…' : '自动生成'
+                }}
+              </button>
+            </template>
           </div>
+          <div class="pair post-fields">
+            <CategoryPicker
+              v-model="form.tid"
+              :items="categories"
+              :disabled="generating"
+              @update:model-value="form.confirmed = false"
+            />
+            <label
+              >标签（逗号分隔）<input
+                v-model="form.tags"
+                :disabled="generating"
+                @input="form.confirmed = false"
+                placeholder="留空由 AI 生成"
+            /></label>
+          </div>
+          <p v-if="modal === 'publish' && actionError" role="alert" class="err">
+            {{ actionError }}
+          </p>
           <label
             >稿件简介<textarea
               v-model="form.description"
@@ -713,18 +931,23 @@ onBeforeUnmount(() => {
           <label
             >可见范围
             <select v-model="form.visibility" @change="form.confirmed = false">
-              <option value="private">仅自己可见</option>
               <option value="public">公开</option>
+              <option value="private">仅自己可见</option>
             </select>
           </label>
           <p>
-            以转载方式投稿，自动附加原视频链接和 AI 配音说明。请确保有权翻译和转载该内容，提交后需等待 B
-            站审核。
+            以转载方式投稿，自动附加原视频链接和 AI
+            配音说明。请确保有权翻译和转载该内容，提交后需等待 B 站审核。
           </p>
           <label class="agree"
-            ><input type="checkbox" required v-model="form.confirmed" />确认使用上述账号{{
-              form.automatic ? '自动' : ''
-            }}投稿（{{ form.visibility === 'private' ? '仅自己可见' : '公开' }}）</label
+            ><input
+              type="checkbox"
+              required
+              v-model="form.confirmed"
+              :disabled="!form.automatic && needsMetadata"
+            />确认使用上述账号{{ form.automatic ? '自动' : '' }}投稿（{{
+              form.visibility === 'private' ? '仅自己可见' : '公开'
+            }}）</label
           >
         </template>
         <p v-else>
@@ -741,10 +964,13 @@ onBeforeUnmount(() => {
                 (!ready ||
                   !form.confirmed ||
                   titleLength > titleLimit ||
-                  (!form.automatic && !titleLength)))
+                  (!form.automatic &&
+                    (!titleLength || needsMetadata || form.taskId !== active?.id))))
             "
           >
-            {{ modal === 'publish' ? '确认投稿' : form.automatic ? '创建并启用自动投稿' : '开始转录' }}
+            {{
+              modal === 'publish' ? '确认投稿' : form.automatic ? '创建并启用自动投稿' : '开始转录'
+            }}
           </button>
         </footer>
       </form>
@@ -798,7 +1024,7 @@ onBeforeUnmount(() => {
           ><button class="btn primary">{{ receipt ? '保存稿件 ID' : '确认未提交' }}</button>
         </footer>
       </form>
-      <p class="err" v-if="actionError">{{ actionError }}</p>
+      <p class="err" v-if="actionError && modal !== 'publish'">{{ actionError }}</p>
     </section>
   </div>
   <div v-if="notice" class="toast" role="status">{{ notice }}</div>

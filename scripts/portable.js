@@ -36,8 +36,14 @@ async function check() {
       if (server.exitCode !== null) throw Error('工作台意外退出');
       const response = await fetch(url + '/api/state').catch(() => null);
       if (response) {
-        assert.equal(response.status, 200);
-        assert.deepEqual((await response.json()).tasks, []);
+        assert.equal(response.status, 401);
+        const login = await fetch(url + '/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Studio': 'local' },
+          body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        });
+        assert.equal(login.status, 200);
+        assert.equal((await login.json()).mustChangePassword, true);
         assert.match(await (await fetch(url)).text(), /译站/);
         assert.ok(fs.existsSync(path.join(env.YIZHAN_HOME, 'data/studio/studio.sqlite3')));
         return;
@@ -61,7 +67,6 @@ try {
     });
   fs.cpSync('.runtime', runtime, { recursive: true });
   fs.copyFileSync('README.md', path.join(app, 'README.md'));
-  fs.writeFileSync(path.join(app, '.env.example'), 'OPENAI_API_KEY=\n');
   for (const [command, entry] of [
     ['start', 'main'],
     ['transcribe', 'cli'],

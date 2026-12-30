@@ -1,11 +1,21 @@
+let sessionUser;
+export function setUser(id) {
+  sessionUser = id;
+}
 export async function api(path, body, method = body ? 'POST' : 'GET') {
   const r = await fetch('/api/' + path, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-Studio': 'local' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Studio': 'local',
+      ...(sessionUser ? { 'X-Studio-User': String(sessionUser) } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const result = await r.json();
-  if (!r.ok) throw new Error(result.error || '请求失败');
+  if (r.status === 401 && path !== 'auth/login' && path !== 'auth/password' && sessionUser)
+    window.dispatchEvent(new Event('session-expired'));
+  if (!r.ok) throw Object.assign(new Error(result.error || '请求失败'), { status: r.status });
   return result;
 }
 export const file = (t, type) => '/api/tasks/' + t.id + '/' + type;

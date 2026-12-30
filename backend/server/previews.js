@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { voices } from '../../shared/voices.js';
+import { defaultVoice, voices } from '../../shared/voices.js';
 import { check, videoId } from './db.js';
 import { root, urlFor } from './queue.js';
 
@@ -35,7 +35,8 @@ function warnings(file) {
 
 // Previews never enter the task or publication queue. Only expose known finished MP4 files.
 export class Previews {
-  constructor(output, launch = spawn) {
+  constructor(output, launch = spawn, userId = 1) {
+    this.userId = userId;
     this.output = output;
     this.launch = launch;
     this.costs = new Map();
@@ -85,18 +86,21 @@ export class Previews {
     };
   }
 
-  generate(params) {
-    const { voice } = params;
+  generate(params, beforeStart = () => {}) {
+    const { voice = defaultVoice } = params;
     check(voices.includes(voice), '音色无效');
     const state = this.state(params);
     if (state.clips[voice] || (state.job?.stage && state.job.voice === voice)) return state;
     check(!this.child, '另一个试听正在生成，请稍后再试。', 409);
+    beforeStart();
     const { video, start } = state;
     const job = (this.job = { video, start, voice, stage: '正在准备原片' });
     const child = (this.child = this.launch(
       process.execPath,
       [
         worker,
+        '--user-id',
+        String(this.userId),
         urlFor(video),
         '--preview',
         '--start',
@@ -134,6 +138,15 @@ export class Previews {
       if (code !== 0 || !fs.existsSync(file)) job.error = error;
     });
     return this.state(params);
+  }
+
+  forget(video, voice) {
+    const folder = path.join(this.output, video, 'previews') + path.sep;
+    for (const file of this.costs.keys()) {
+      if (file.startsWith(folder) && (!voice || path.basename(path.dirname(file)) === voice))
+        this.costs.delete(file);
+    }
+    if (this.job?.video === video && (!voice || this.job.voice === voice)) this.job = null;
   }
 
   stop() {

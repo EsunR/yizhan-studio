@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from './migrations.js';
+import { studioMigrations } from './schema.js';
 import { randomUUID } from 'node:crypto';
 import { postTitle, titleBody, titleLimit } from '../../shared/titles.js';
 
@@ -36,7 +37,9 @@ export function videoId(value) {
   return id;
 }
 export function postData(input) {
-  check(input && (input.title == null || typeof input.title === 'string'), '投稿标题无效');
+  check(input && typeof input === 'object' && !Array.isArray(input), '投稿配置无效');
+  check(input.title == null || typeof input.title === 'string', '投稿标题无效');
+  check(input.tags == null || typeof input.tags === 'string', '请用逗号分隔标签');
   const body = titleBody(input.title ?? '');
   check([...body].length <= titleLimit, '投稿标题加上【中配】后不能超过 80 字');
   check(!input.title?.trim() || body, '请填写前缀后的标题内容');
@@ -45,15 +48,19 @@ export function postData(input) {
     .map((t) => t.trim())
     .filter(Boolean);
   check(
-    tags.length >= 1 && tags.length <= 10 && tags.every((x) => x.length <= 20),
-    '请填写 1–10 个标签，每个不超过 20 字',
+    tags.length <= 10 && tags.every((x) => [...x].length <= 20 && !/[\r\n]/.test(x)),
+    '最多填写 10 个标签，每个不超过 20 字',
   );
   const description = String(input.description ?? '').trim();
   check(description.length <= 1800, '简介请控制在 1800 字内');
-  const tid = Number(input.tid);
-  check(Number.isInteger(tid) && tid > 0 && tid < 100000, '分区编号无效');
+  const raw = input.tid ?? 0;
+  check(
+    raw === 'auto' || (['number', 'string'].includes(typeof raw) && /^\d{1,5}$/.test(raw)),
+    '分区编号无效',
+  );
+  const tid = raw === 'auto' ? 0 : Number(raw);
   check(![body, description, ...tags].some((t) => t.includes('\x00')), '包含无效字符');
-  const { visibility = 'private' } = input;
+  const { visibility = 'public' } = input;
   check(['private', 'public'].includes(visibility), '请选择有效的可见范围');
   // Empty means "use the translation" when the task is ready to enqueue.
   return { title: postTitle(body), tags: tags.join(','), description, tid, visibility };
@@ -61,39 +68,7 @@ export function postData(input) {
 
 export class Store {
   constructor(path) {
-    this.db = new DatabaseSync(path);
-    this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS tasks(
-        id TEXT PRIMARY KEY, video TEXT NOT NULL, title TEXT NOT NULL, resolution INTEGER NOT NULL,
-        voice TEXT NOT NULL, status TEXT NOT NULL, stage TEXT NOT NULL, progress INTEGER DEFAULT 0,
-        created INTEGER NOT NULL, updated INTEGER NOT NULL, cost REAL, review INTEGER DEFAULT 0,
-        duration REAL, width INTEGER, height INTEGER, auto TEXT, imported INTEGER DEFAULT 0,
-        error TEXT, UNIQUE(video,resolution,voice)
-      );
-      CREATE TABLE IF NOT EXISTS posts(
-        id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), status TEXT NOT NULL,
-        created INTEGER NOT NULL, updated INTEGER NOT NULL, config TEXT NOT NULL, uid TEXT NOT NULL,
-        account TEXT NOT NULL, receipt TEXT, error TEXT, automatic INTEGER NOT NULL
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS one_active_post ON posts(task)
-        WHERE status IN ('pending','sending','submitted','unknown','verification');
-      DROP INDEX IF EXISTS one_submission;
-    `);
-    const columns = this.db.prepare('PRAGMA table_info(tasks)').all();
-    for (const name of ['originalTitle', 'zhTitle']) {
-      if (!columns.some((c) => c.name === name))
-        this.db.exec('ALTER TABLE tasks ADD COLUMN ' + name + ' TEXT');
-    }
-    if (
-      !this.db
-        .prepare('PRAGMA table_info(posts)')
-        .all()
-        .some((c) => c.name === 'visibilityCheck')
-    ) {
-      this.db.exec('ALTER TABLE posts ADD COLUMN visibilityCheck TEXT');
-    }
+    this.db = openDatabase(path, studioMigrations, { wal: true });
   }
   recover() {
     this.db.exec(`
@@ -134,6 +109,30 @@ export class Store {
       );
     check(result.changes, '相同视频、分辨率和音色的任务已存在，请打开原任务。', 409);
     return id;
+  }
+  deleteTask(id, cleanup) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const task = this.get(id);
+      check(task, '找不到任务', 404);
+      check(['ready', 'failed', 'cancelled'].includes(task.status), '请先取消转录任务', 409);
+      const posts = this.posts().filter((p) => p.task === id);
+      check(
+        posts.every((p) => ['submitted', 'failed'].includes(p.status)),
+        '请先完成或取消投稿，待核实的稿件请先核实结果',
+        409,
+      );
+      this.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      const siblings = this.db
+        .prepare('SELECT resolution,voice,status FROM tasks WHERE video=?')
+        .all(task.video);
+      // Keep the row and its links retryable if any file cannot be removed.
+      cleanup(task, siblings, posts);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   set(table, id, fields) {
     // Table names and fields are internal constants, never request properties.

@@ -1,13 +1,10 @@
-import { readFileSync, existsSync } from 'node:fs';
-import { parseEnv } from 'node:util';
-import path from 'node:path';
+import { readApiKey } from './accounts.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fetch, FormData, EnvHttpProxyAgent } from 'undici';
 import WebSocket from 'ws';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { ASR, TEXT, VOICE, LIVE, ADAPT, canonical, hash } from './ledger.js';
 import { audible, ff, raw, similarity, EmptyDub, pcm16 } from './audio.js';
-import { root } from './paths.js';
 import { prompts } from './prompts.js';
 
 const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY;
@@ -25,15 +22,9 @@ async function retry(fn, n = 4) {
       await sleep(1000 * 2 ** i);
     }
 }
-function secret() {
-  const file = path.join(root, '.env');
-  const key = existsSync(file) && parseEnv(readFileSync(file, 'utf8')).OPENAI_API_KEY;
-  if (!key) throw Error('请在项目 .env 中设置 OPENAI_API_KEY');
-  return 'Bearer ' + key;
-}
 // Each connection owns its timer and is closed on every exit, including bad responses.
-export function socket(uri, handler, timeout = 90000) {
-  const headers = { Authorization: secret() };
+function socket(userId, uri, handler, timeout = 90000) {
+  const headers = { Authorization: 'Bearer ' + readApiKey(userId) };
   return new Promise((resolve, reject) => {
     const ws = new WebSocket('wss://api.openai.com/v1/' + uri, {
       headers,
@@ -99,11 +90,11 @@ export function socket(uri, handler, timeout = 90000) {
   });
 }
 export class OpenAI {
-  constructor(ledger, voice, connect = socket) {
-    Object.assign(this, { ledger, voice, connect });
+  constructor(ledger, voice, connect, userId = 1) {
+    Object.assign(this, { ledger, voice, userId, connect: connect ?? socket.bind(null, userId) });
   }
   async request(endpoint, body) {
-    const headers = { Authorization: secret() };
+    const headers = { Authorization: 'Bearer ' + readApiKey(this.userId) };
     if (body && !(body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(body);
@@ -162,6 +153,9 @@ export class OpenAI {
       additionalProperties: false,
     };
     const input = canonical(source).replace(/"seconds": (\d+)(?=,|})/g, '"seconds": $1.0');
+    return this.structured(input, instructions, stage, name, schema);
+  }
+  async structured(input, instructions, stage, name, schema) {
     const r = await this.http('responses', stage, {
       model: TEXT,
       store: false,

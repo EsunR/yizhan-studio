@@ -331,7 +331,7 @@ test('工作台和命令行共用 data/output，工作台数据库位于 data/st
     path.join(folder, 'titles.json'),
     JSON.stringify({ originalTitle: 'title', zhTitle: '标题' }),
   );
-  for (const name of ['普通话AI配音-cedar.mp4', '中文字幕-cedar.srt', '文稿与校验-cedar.json'])
+  for (const name of ['普通话AI配音-custom.mp4', '中文字幕-custom.srt', '文稿与校验-custom.json'])
     fs.writeFileSync(path.join(folder, name), '');
   execFileSync(process.execPath, [worker, 'https://youtu.be/' + video], {
     env: { ...process.env, YIZHAN_HOME: home },

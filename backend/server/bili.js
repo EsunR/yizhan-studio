@@ -11,6 +11,8 @@ const cli = path.resolve(import.meta.dirname, '../node_modules/@biliup/cli/bin/b
 
 export function publishArgs(video, post, source) {
   if (!['private', 'public'].includes(post.visibility)) throw new Error('投稿可见范围缺失');
+  if (!Number.isInteger(post.tid) || post.tid <= 0 || !post.tags?.trim())
+    throw new Error('投稿分区或标签缺失');
   return [
     '--json',
     '--no-interactive',
@@ -186,13 +188,16 @@ export class Bili {
     if ([false, 0, '0'].includes(archive.is_only_self)) return 'mismatch';
     return 'unverified';
   }
-  async uploadFile(file, uid, verification) {
+  uploadManifest(file, uid) {
     const st = fs.statSync(file);
     // Keep the uploaded part for retries if submission fails, scoped to this account and file.
     const key = createHash('sha256')
       .update(JSON.stringify([uid, file, st.size, st.mtimeMs, st.ino]))
       .digest('hex');
-    const manifest = path.join(this.cwd, key + '.json');
+    return path.join(this.cwd, key + '.json');
+  }
+  async uploadFile(file, uid, verification) {
+    const manifest = this.uploadManifest(file, uid);
     const cached = fs.statSync(manifest, { throwIfNoEntry: false });
     if (verification) {
       const filename = await verification.upload(file, uid);

@@ -10,9 +10,48 @@
 | Windows 10/11 · x64 | `yizhan-studio-windows-x64.zip` | 双击 `start.cmd` |
 | Linux · x64，建议 Ubuntu 24.04 | `yizhan-studio-linux-x64.tar.gz` | 在解压目录运行 `./start.sh` |
 
-在启动文件旁复制 `.env.example` 为 `.env`，填写 `OPENAI_API_KEY`。启动后打开 [本地工作台](http://127.0.0.1:3928)。首次使用请确认系统有简体中文字体，Ubuntu 可安装 `fonts-noto-cjk`。命令行转录使用同目录下的 `transcribe.command`、`transcribe.cmd` 或 `transcribe.sh`，参数见下文。升级时先停服，在新目录解压后将原有 `data/` 和 `.env` 迁入。
+启动后打开 [本地工作台](http://127.0.0.1:3928)。首次使用请确认系统有简体中文字体，Ubuntu 可安装 `fonts-noto-cjk`。命令行转录使用同目录下的 `transcribe.command`、`transcribe.cmd` 或 `transcribe.sh`，参数见下文。升级时先停服，在新目录解压后将完整的 `data/`（包括隐藏文件）迁入。
 
 [GitHub Actions](https://github.com/EsunR/yizhan-studio/actions/workflows/build.yml) 的开发构建保留 30 天，已发布的 Release 附件独立保存。每个平台独立安装原生模块、校验下载器和音视频工具、运行离线测试、启动打包后的服务并检查页面和 SQLite。CI 无需 OpenAI 或 B 站凭据。便携包未经 Apple 公证或 Windows 代码签名。
+
+## 登录和设置
+
+1. 新安装或从单用户版本升级时，初始用户名和密码均为 `admin`。在可信电脑上首次打开工作台时立即更换密码，新密码至少 8 个字符。完成改密后才能使用工作台。原有任务、视频、费用、试听和 B 站登录状态保留在管理员名下。
+2. 打开顶部「设置」，填写自己的 OpenAI API Key 并保存。设置页面只显示配置状态，可替换或清除密钥。保存时检查格式，调用模型时才验证可用性。旧版 .env 文件和环境变量不会导入，也不会作为备用密钥。
+3. 管理员在「设置 → 用户管理」添加用户，设置初始密码，也可停用和重新启用普通账号。新用户首次登录时须修改密码。每人独立管理转录任务、媒体缓存、配音、费用和 B 站账号。管理员没有查看其他用户密钥的页面或接口。
+4. 点击「设置 → 退出译站」结束本次会话。修改密码或停用账号会使旧会话失效。退出译站不影响后台队列或已保存的 B 站登录。浏览器会话有效期为 7 天。
+
+用户和会话保存在 `data/studio/users.sqlite3`。OpenAI 密钥以加密形式保存，解密需要同一目录的隐藏文件 `.settings-key`。管理员沿用原目录，其他账号使用 `data/users/<用户编号>/studio/` 和 `data/users/<用户编号>/output/`。能读取完整数据目录的本机用户也能访问其中的凭据，请保护本机文件权限和备份。本地命令行默认使用管理员的设置，请先在网页中完成配置。
+
+## 译站服务端 CLI
+
+独立客户端 `yizhan-studio-cli` 使用当前译站用户的令牌访问工作台。运行 `npx yizhan-studio-cli --help` 可免全局安装直接调用，下文的 `yizhan` 也可替换为 `npx yizhan-studio-cli`。原有 `npm run transcribe` 仍可直接在本地运行。打开「设置 → CLI 访问令牌」，创建有效期为 30 天、90 天（默认）、365 天或永久的令牌。永久令牌不会自动过期，仍可撤销。
+
+用户库会自动升级到版本 4。新令牌在服务端加密保存，有效期内可在本账号设置页点击「查看」并复制，60 秒后自动隐藏。请保留 `data/studio/.settings-key`。旧版令牌只有摘要，仍按原有效期使用，无法回看。需要回看时请新建令牌并更新客户端配置，再撤销旧令牌。复制令牌后，在 macOS 上可直接从剪贴板配置。
+
+```sh
+npm install -g yizhan-studio-cli
+pbpaste | yizhan config set --endpoint http://127.0.0.1 --port 3928 --token-stdin
+yizhan whoami
+yizhan transcribe "https://youtu.be/VIDEO_ID" --voice custom --wait
+yizhan publish TASK_ID --visibility private --yes
+```
+
+默认配置文件为 `~/.config/yizhan/config.json`，内含明文令牌，请妥善保管。可用 `--config` 切换文件，或用 `--endpoint`、`--port`、`--token` 单次调用。改密或停用账号时撤销全部令牌，退出浏览器会话不会撤销。投稿默认公开，需传入 `--yes` 确认。详见 [CLI 使用说明](cli/README.md)。
+
+开发时使用 `npm run cli -- --help`。从仓库根目录运行 `npm pack -w cli` 生成可本地安装的包。维护者可通过 `npm publish -w cli --access public` 独立发布 CLI，后续发布先递增 CLI 子包版本并同步锁文件。
+
+### 让 AI Agent 调用译站
+
+仓库内的 [yizhan-video Skill](skills/yizhan-video/SKILL.md) 通过 npx 调用最新版 CLI。项目根目录的 `AGENTS.md` 指向该文件。首次使用会引导你在本机配置接入点和 CLI 令牌，无需将令牌发给 Agent。
+
+Skill 的配置保存在 `skills/yizhan-video/config.json`，与 `SKILL.md` 同目录。所有 Skill 命令都显式传入 `--config`，不依赖独立 CLI 的全局配置。在项目根目录可运行 `npx --yes yizhan-studio-cli@latest config show --config skills/yizhan-video/config.json` 查看配置状态。目录内的 `.gitignore` 会忽略含令牌的配置。分享或安装到其他目录时只复制 `SKILL.md` 和 `.gitignore`，在新位置重新配置。
+
+可将下列示例中的链接替换为实际视频链接后发给 Agent。
+
+> $yizhan-video 将 https://youtu.be/VIDEO_ID 转译为 1080P 中文配音和字幕，下载成片，先不投稿。
+
+> $yizhan-video 用智能定制音色转译 https://youtu.be/VIDEO_ID ，完成后自动投稿到当前 B 站账号，仅自己可见，并返回投稿回执。
 
 ## 自动发布版本
 
@@ -48,14 +87,25 @@ npm start
 
 ## 使用流程
 
-1. 在「转录工作台」点击「新建任务」，填写单个 YouTube 链接。默认 1080p、原声自适应。选择「智能定制音色」可先用原片试听 30 秒，正式配音时沿用这款音色。也可以选「手动选择音色」，点击五种音色下方的「试听」免费播放本地样音，点名称选用。只做转录不需要登录 B 站。
-2. 在任务列表查看进度。每次只处理一个转录或投稿，已就绪的投稿优先。可以取消转录、重试失败任务，已完成的 API 请求尽量复用缓存。进度百分比按阶段估算。
+1. 在「转录工作台」点击「新建任务」，填写单个 YouTube 链接。Web、CLI 和 Skill 新建任务均默认使用 1080p 和「智能定制音色」。可先用原片试听 30 秒，正式配音时会沿用这款音色。也可以切换到「手动选择音色」免费试听五种本地样音，或选择「原声自适应」。只做转录不需要登录 B 站。
+2. 在任务列表查看进度。每个账号每次只处理一个转录或投稿，已就绪的投稿优先。可以取消转录、重试失败任务，已完成的 API 请求尽量复用缓存。进度百分比按阶段估算。
 3. 译站会记录 YouTube 原标题和中文译名，两者都可搜索。没有填写任务名称时，默认显示中文译名。进入任务可以切换原视频与中文成片，在同一位置比较。点击字幕跳转，或下载视频和 SRT。需要复听的段落可以下载校验记录核对。若原片编码不受浏览器支持，可将原片下载到本地播放。
-4. 点右上角「登录 B 站」，使用哔哩哔哩客户端扫码并在手机确认。当前版本一次管理一个账号。退出本机登录会移除本应用的凭据。
-5. 默认手动投稿。点击「投稿到 B 站」，检查账号，填写标题、分区、标签和简介。手动和自动投稿均默认「仅自己可见」，需要公开时请明确选择「公开」。程序在提交前预演并校验可见范围，按转载方式附加原链接及 AI 配音说明。请只投稿有权翻译和转载的视频。
+4. 点右上角「登录 B 站」，使用哔哩哔哩客户端扫码并在手机确认。每个译站用户可绑定一个 B 站账号。退出 B 站登录会移除当前用户的 B 站凭据。
+5. 默认手动投稿。点击「投稿到 B 站」后，可以手动选择分区并填写标签，或点击「自动生成」补齐空缺项。检查账号、标题、分区、标签和简介，修改后确认投稿。手动和自动投稿均默认「公开」，如需私密投稿，请选择「仅自己可见」。重试失败的投稿时沿用原稿件的可见范围。程序在提交前预演并校验可见范围，按转载方式附加原链接及 AI 配音说明。请只投稿有权翻译和转载的视频。
+
+   分区默认「自动选择」，可按主分区、子分区名称或编号搜索。登录后通过 biliup 获取投稿分区，缓存 24 小时，获取失败时使用旧缓存或内置清单。标签可留空。自动投稿会在转录完成后补齐再上传，手动投稿需先确认生成结果。AI 根据标题与最多 2000 字的中文文稿生成建议，费用计入对应任务。手动填写两项可跳过模型调用。若缺少文稿或生成失败，系统会停止上传，可手动填写后再提交。
+
 6. 手动投稿预填中文译名，自动投稿可留空等待翻译，也可以单独编辑投稿标题。译站会在标题前加一次「【中配】」，例如「【中配】大模型如何在手机上运行」。默认标题超过 80 字时仅缩短投稿用的标题，保留完整译名。
    在新建任务时开启「完成后自动投稿」，登录并填写投稿信息。**该任务成功转录后会立即进入投稿队列，即使存在建议复核的段落。** 处理中可以关闭自动投稿。取消转录会清除自动投稿设置，失败重试会保留尚未取消的设置。
 7. 在「投稿记录」检查结果。已投稿表示 biliup 确认了提交。审核和上线结果以 [B 站创作中心](https://member.bilibili.com/platform/upload-manager/article) 为准。若网络中断且回执不明确，系统将标记为「待核实」，不会自动重发。先确认创作中心的记录，再填写稿件 ID 或确认未提交。
+
+### 删除转录任务
+
+在「转录工作台」选择任务，点击标题下方的「删除任务」，核对视频、分辨率和音色后确认。删除不可撤销。正在转录或排队的任务请先取消，尚未结束的投稿请先完成、取消或核实。只有相应账号登录工作台后可以删除，CLI 令牌没有删除权限。
+
+删除会清除对应的成片、字幕、校验报告、封面和本地上传缓存。若其他任务仍使用同一原片、试听或音色，译站会保留共用文件。最后一个版本删除后，会清理该视频在输出目录下的整个子目录，包括费用记录、音频缓存和试听。请勿在这个目录里存放无关文件。自行下载到其他位置的副本不受影响。
+
+投稿记录和 B 站稿件保留。删除后，投稿记录用「任务已删除」占位封面，原来的稿件链接仍可打开。重新创建相同任务不会关联旧稿件。
 
 ### B 站要求短信验证时
 
@@ -65,11 +115,23 @@ npm start
 
 ## 存储、运行环境与测试
 
-- 服务使用 Node.js 24、Express 和内置 node:sqlite。界面使用 Vue 3 和 Vite。试听和整片通过独立的 Node.js 子进程执行。AI 仅使用 OpenAI。FFmpeg 和 .env 的配置见下文。
+- 服务使用 Node.js 24、Express 和内置 node:sqlite。界面使用 Vue 3 和 Vite。试听和整片通过独立的 Node.js 子进程执行。AI 仅使用 OpenAI。密钥在用户设置中配置。
 - [biliup 官方项目](https://github.com/biliup/biliup) 的 npm 命令行包 @biliup/cli 锁定为 1.5.1。Node.js 通过本地终端启动扫码程序，使用 auth status 在线核实账号，投稿前再核对 UID，通过 upload 提交。无需单独部署 biliup 服务或数据库。
-- 任务和投稿记录放在 `data/studio/studio.sqlite3`。登录文件 `data/studio/biliup/account.json` 是本机敏感凭据，未加密，请勿分享或放进版本库。二维码只在等待登录时临时提供给本机网页。
-- 媒体、字幕、费用和缓存放在 `data/output/`。转录概览汇总工作台任务记录的费用估算。早期导入的 DeepSeek 原片、配音视频和字幕已归入 `data/output/rvPxbwVfRdk/720p/`，保留原任务与费用记录。
+- 管理员的任务和投稿记录放在 `data/studio/studio.sqlite3`。登录文件 `data/studio/biliup/account.json` 是本机敏感凭据，未加密，请勿分享或放进版本库。二维码只在等待登录时临时提供给本机网页。
+- 管理员的媒体、字幕、费用和缓存放在 `data/output/`。转录概览汇总工作台任务记录的费用估算。早期导入的 DeepSeek 原片、配音视频和字幕已归入 `data/output/rvPxbwVfRdk/720p/`，保留原任务与费用记录。
 - 启动时会继续排队中的任务，意外中断的转录将标记为失败，需要手动重试。不要同时启动多个服务实例处理同一数据目录。
+
+### SQLite 自动迁移与恢复
+
+升级前请先停服，完整复制一次 `data/`，保留隐藏文件。用新版本打开原数据目录即可自动升级，无需执行 SQL。请为待升级的数据库预留备份和临时文件空间，尤其是含音频缓存的目录。
+
+- 启动时先迁移用户库和已启用账号的任务库，成功后才开始处理队列。任务库 v3 保留已有任务和投稿，删除任务时自动将对应投稿的任务关联置空。每个视频的 `.api.sqlite3` 费用和缓存库在下次使用时单独升级。
+- 已有库在升级前会在同目录的 `backups/` 下生成一份快照，包含 WAL 中已提交的记录。管理员的任务库和用户库备份位于 `data/studio/backups/`。日志会记录备份路径。新建空库、版本已是最新的库不会生成备份。
+- 备份或校验失败会中止升级。每个库的全部待执行步骤在同一事务中完成，任一步失败都会回滚该库的数据、表结构和版本号。其他已经升级的库保持原状。排除故障后重启服务或重试对应任务即可。遇到比程序支持的版本更高的库时，请换用匹配的新版程序。
+
+如需手动恢复，先停止服务和转录进程，将目标数据库及同名的 `-wal`、`-shm`、`-journal` 文件一起移到安全位置。将选定的备份**复制**到原目录并改回原文件名（包括 `.api.sqlite3` 开头的点），用兼容版本启动。恢复会丢失快照之后的改动，也可能恢复旧密码和会话。自动备份仅包含单个数据库。恢复整套应用还需要媒体文件、B 站登录文件和与用户库匹配的 `data/studio/.settings-key`。备份含敏感数据，请妥善保管，确认升级成功后可按需清理。
+
+开发时在 [schema.js](backend/server/schema.js) 对应列表末尾追加连续编号的同步迁移步骤，保留已发布的步骤。框架通过 `PRAGMA user_version` 记录各库版本，未带版本号的 `v1.0.0` 库从 0 开始。步骤内不要自行提交事务。运行 `npm test` 可验证旧版升级和失败回滚。
 
 ## Docker 构建与发布
 
@@ -83,7 +145,7 @@ docker build -t yizhan:local .
 
 ### 启动工作台
 
-先停止本机开发服务或旧容器，避免多个实例同时操作同一份数据。保留根目录的 `.env`（内含 `OPENAI_API_KEY`）。Compose 将它只读挂载到 `/app/.env`，将 `./data` 挂载到 `/app/data`。首次部署时先创建数据目录，已有目录会保留原内容。
+先停止本机开发服务或旧容器，避免多个实例同时操作同一份数据。Compose 将 `./data` 挂载到 `/app/data`。首次部署时先创建数据目录，已有目录会保留原内容。
 
 ```sh
 mkdir -p -m 700 data
@@ -104,15 +166,16 @@ docker tag yizhan:local "$YIZHAN_IMAGE"
 docker push "$YIZHAN_IMAGE"
 ```
 
-如果要在 Apple 芯片的 Mac 上为 x86 服务器发布，使用 `docker buildx build --platform linux/amd64 -t "$YIZHAN_IMAGE" --push .`。目标机只需准备 `compose.yaml`、`.env` 和 `data/`，设置相同的 `YIZHAN_IMAGE` 与目标机数据目录所有者的 `YIZHAN_UID`、`YIZHAN_GID`，运行 `docker compose up -d --no-build --pull always`。
+如果要在 Apple 芯片的 Mac 上为 x86 服务器发布，使用 `docker buildx build --platform linux/amd64 -t "$YIZHAN_IMAGE" --push .`。目标机只需准备 `compose.yaml` 和 `data/`，设置相同的 `YIZHAN_IMAGE` 与目标机数据目录所有者的 `YIZHAN_UID`、`YIZHAN_GID`，运行 `docker compose up -d --no-build --pull always`。
 
 ## 工程结构和本地调试
 
-项目采用 npm workspaces。根目录的 `package.json` 仅声明 ESLint、Prettier 和 esbuild 等公共开发工具。`.npmrc` 使用 nested 安装策略，两个工作区各自管理依赖，版本由根目录的 `package-lock.json` 锁定。
+项目采用 npm workspaces。根目录的 `package.json` 仅声明 ESLint、Prettier 和 esbuild 等公共开发工具。`.npmrc` 使用 nested 安装策略，三个工作区各自管理依赖，版本由根目录的 `package-lock.json` 锁定。
 
 | 目录 | 内容 |
 |---|---|
 | `frontend/` | Vue 工作台、播放器、试听和 Vite 配置 |
+| `cli/` | 通过账号令牌调用服务的独立 npm 命令行客户端 |
 | `backend/server/` | Node.js API、SQLite、转录、配音、音视频处理和投稿 |
 | `backend/test/` | 离线单元测试及转录和投稿流程测试 |
 | `shared/` | 前后端共用的音色及标题规则 |
@@ -151,8 +214,9 @@ npm run transcribe -- -r 4K "https://youtu.be/rvPxbwVfRdk"
 | 参数 | 用途 |
 |---|---|
 | `--local "视频.mp4"` | 直接处理本地视频，保留原分辨率，替代链接 |
-| `--voice adaptive` | 使用原声自适应。命令行保留原有默认 cedar，也可指定 marin、alloy、coral、ash |
-| `--voice custom` | 智能定制音色，复用同一视频已选定的音色。首次使用可直接生成整片 |
+| `--voice custom` | 智能定制音色（默认），复用同一视频已选定的音色。首次使用可直接生成整片 |
+| `--voice cedar` | 手动选择音色，也可指定 marin、alloy、coral、ash |
+| `--voice adaptive` | 使用原声自适应 |
 | `--preview --start 56` | 仅从第 56 秒开始生成最长 30 秒的试听。省略 `--start` 从片头开始 |
 | `-o "结果目录"` | 更改输出目录，默认使用 `data/output/`。缓存跟随输出目录 |
 | `--jobs 2` | 减少并发请求，默认 4，范围 1 到 8 |
@@ -190,7 +254,7 @@ npm run transcribe -- -r 4K "https://youtu.be/rvPxbwVfRdk"
 
 ## 用量与隐私
 
-转录引擎只从项目根目录下的 `.env` 读取 `OPENAI_API_KEY`。不要分享这个文件。下载使用 yt-dlp，合成使用本机 FFmpeg。仅向 OpenAI API 提交视频标题、音频片段和文稿，未将整段视频上传给模型。配音需要网络支持连接到 api.openai.com 的 HTTPS 和 WebSocket 服务。
+整片转录和试听都使用任务所属用户在「设置」中保存的 OpenAI API Key。下载使用 yt-dlp，合成使用本机 FFmpeg。仅向 OpenAI API 提交视频标题、音频片段和文稿，未将整段视频上传给模型。配音需要网络支持连接到 api.openai.com 的 HTTPS 和 WebSocket 服务。
 
 脚本按 API 回传的秒数、文本和音频 token 计算美元估价，包含校验和重配。计价依据为 [GPT-Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe)、[GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) 和 [GPT-Realtime-2.1 mini](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini) 的标准价格。单价保存在 `backend/server/ledger.js` 的 `rates`，不会联网自动更新。转写缺少用量时用时长估算，缺少 token 总数的调用列为未计价。中断后未收到用量的请求、折扣和税费可能影响账单，实际扣费以 [OpenAI 用量后台](https://platform.openai.com/usage) 为准。
 
@@ -207,6 +271,6 @@ npm start
 
 首次构建或开发启动会用 curl 下载官方独立版 yt-dlp 到 `backend/bin/` 并校验 SHA-256，后续复用。版本和平台校验值在 `scripts/tools.js` 中。使用独立 CLI 前也可以先执行 `npm run tools`。
 
-每次运行 `npm run build` 都会在临时目录中用 Vite 编译页面、esbuild 打包 API 与 CLI，再将前端、后端、运行依赖和下载器写入 `dist/`。项目内运行 `npm start` 与开发模式共用项目根目录的 `.env` 和 `data/`。构建不包含密钥、登录状态、任务库、视频或已保存音色。
+每次运行 `npm run build` 都会在临时目录中用 Vite 编译页面、esbuild 打包 API 与 CLI，再将前端、后端、运行依赖和下载器写入 `dist/`。项目内运行 `npm start` 与开发模式共用项目根目录的 `data/`。构建不包含密钥、登录状态、任务库、视频或已保存音色。
 
-复制整个 `dist/` 到相同系统和 CPU 架构的机器后，在其中创建 `.env` 并填写 `OPENAI_API_KEY=你的密钥`。进入该目录执行 `npm start`，无需安装 npm 依赖。目标机仍需 Node.js 24+、FFmpeg、ffprobe 和中文字体。可设置 `YIZHAN_HOME` 指向独立的应用根目录，程序会读取该目录中的 `.env`，并在其下的 `data/studio/` 和 `data/output/` 保存数据。备份时先停止服务，再完整复制 `data/`，单独安全保管 `.env`。从旧版迁移时，将原来的 `.studio/` 移到 `data/studio/`，将 `output/` 移到 `data/output/`。如目标已存在，请先备份并核对内容，避免覆盖。
+复制整个 `dist/` 到相同系统和 CPU 架构的机器后，进入该目录执行 `npm start`，无需安装 npm 依赖。目标机仍需 Node.js 24+、FFmpeg、ffprobe 和中文字体。可设置 `YIZHAN_HOME` 指向独立的应用根目录，程序会在其下的 `data/` 保存所有账号的配置和应用数据。备份时先停止服务，再完整复制 `data/`，包括隐藏文件。从旧版迁移时，将原来的 `.studio/` 移到 `data/studio/`，将 `output/` 移到 `data/output/`。如目标已存在，请先备份并核对内容，避免覆盖。

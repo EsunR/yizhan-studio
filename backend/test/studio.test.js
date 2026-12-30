@@ -11,13 +11,18 @@ import { postTitle } from '../../shared/titles.js';
 import { parseSRT } from '../../frontend/api.js';
 import { UploadVerification } from '../server/verification.js';
 import { uploadPart } from '../server/upos.js';
+import { Categories } from '../server/categories.js';
+import { fallbackCategories } from '../../shared/categories.js';
+import { OpenAI } from '../server/openai.js';
+import { sampleTranscript, recommend } from '../server/post-metadata.js';
 
-const config = postData({
+const postInput = {
   title: '示例：从基础开始',
   tags: '学习，编程',
   tid: 231,
   description: '测试',
-});
+};
+const config = postData({ ...postInput, visibility: 'private' });
 const account = { uid: '1234', name: '模拟账号' };
 const task = { video: 'rvPxbwVfRdk', resolution: 1080, title: '视频', voice: 'cedar' };
 function fixture(t) {
@@ -48,6 +53,157 @@ function makeReady(ctx, automatic = true) {
   fs.writeFileSync(file, 'test');
   return id;
 }
+test('分区离线表、并发刷新和跨重启缓存按账号隔离', async (t) => {
+  const { dir, bili } = fixture(t);
+  const catalog = new Categories(bili, dir);
+  assert.equal((await catalog.list()).length, 120);
+  assert.equal(new Set(fallbackCategories.map((c) => c.parent)).size, 20);
+  assert.equal(fallbackCategories.find((c) => c.id === 232).name, '科工机械');
+  bili.state = { ...account, status: 'online' };
+  let calls = 0;
+  bili.call = async (_, args) => {
+    calls++;
+    assert.ok(args.includes('--read-only'));
+    return { success: true, data: { items: [{ id: 999, name: '新增', parent_name: '测试' }] } };
+  };
+  const [a, b] = await Promise.all([catalog.list(), catalog.list()]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(await new Categories(bili, dir).list(), [
+    { id: 999, name: '新增', parent: '测试' },
+  ]);
+  assert.equal(calls, 1);
+  bili.state.uid = 'other';
+  bili.call = async () => {
+    throw Error('offline');
+  };
+  assert.deepEqual(await catalog.list(), fallbackCategories);
+});
+
+test('生成预览只发有限的中文文稿，能编辑后投稿，不重复调用或计费', async (t) => {
+  const ctx = fixture(t);
+  const { queue, db, sent } = ctx;
+  const id = makeReady(ctx, false);
+  const task = db.get(id);
+  const files = queue.files(task);
+  fs.writeFileSync(
+    files.report,
+    JSON.stringify([
+      { zh: '起点' + '甲'.repeat(4000) + '终点', original: '绝不发送', heard: '重复内容' },
+    ]),
+  );
+  const request = t.mock.method(OpenAI.prototype, 'request', async function (endpoint, body) {
+    assert.equal(this.userId, 1);
+    assert.equal(endpoint, 'responses');
+    const { transcript } = JSON.parse(body.input);
+    assert.equal(transcript.length, 2000);
+    assert.ok(transcript.startsWith('起点') && transcript.endsWith('终点'));
+    assert.doesNotMatch(body.input, /绝不发送|重复内容/);
+    assert.equal(body.text.format.schema.properties.tid.enum.length, 120);
+    return {
+      data: {
+        status: 'completed',
+        usage: { input_tokens: 200, output_tokens: 10 },
+        output: [
+          {
+            content: [
+              {
+                type: 'output_text',
+                text: JSON.stringify({ tid: 229, tags: ['排版', '字体', '排版'] }),
+              },
+            ],
+          },
+        ],
+      },
+    };
+  });
+  const input = postData({ title: '排版设计', visibility: 'private' });
+  const preview = await queue.metadata(task, input);
+  assert.equal(preview.tid, 229);
+  assert.equal(preview.tags, '排版,字体');
+  assert.equal(db.posts().length, 0);
+  assert.equal(sent.length, 0);
+  const cost = db.get(id).cost;
+  assert.ok(cost > 0);
+  await queue.metadata(task, input);
+  db.enqueue(task, { ...preview, tags: '排版,平面设计' }, account);
+  await queue.run();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(db.get(id).cost, cost);
+  assert.equal(sent[0][1].tags, '排版,平面设计');
+  assert.equal(sent[0][1].visibility, 'private');
+});
+
+test('自动投稿从字幕生成分区和标签，上传前保存结果', async (t) => {
+  const ctx = fixture(t);
+  const { queue, db, sent } = ctx;
+  const id = db.add({ ...task, auto: { config: postData({}), account } });
+  db.set('tasks', id, { status: 'running' });
+  db.complete(id, { zhTitle: '游戏实测' });
+  const files = queue.files(db.get(id));
+  fs.mkdirSync(path.dirname(files.captions), { recursive: true });
+  fs.writeFileSync(files.dubbed, 'video');
+  fs.writeFileSync(
+    files.captions,
+    '1\r\n00:00:00,000 --> 00:00:01,200\r\n掌机\r\n\r\n2\r\n00:00:01,200 --> 00:00:02,000\r\n运行游戏',
+  );
+  assert.equal(sampleTranscript(files), '掌机 运行游戏');
+  const model = t.mock.method(OpenAI.prototype, 'structured', async () => ({
+    tid: 17,
+    tags: ['掌机', '游戏', 'Steam'],
+  }));
+  await queue.run();
+  assert.equal(model.mock.callCount(), 1);
+  assert.equal(sent[0][1].tid, 17);
+  assert.equal(sent[0][1].tags, '掌机,游戏,Steam');
+  assert.deepEqual(db.posts()[0].config, sent[0][1]);
+});
+
+test('单项自动补齐不改手动值，拒绝非法回复或分区', async () => {
+  const choose = async (post, result) =>
+    recommend({ structured: async () => result }, postData(post), fallbackCategories, '主题');
+  assert.equal((await choose({ tid: 95 }, { tid: 17, tags: ['掌机'] })).tid, 95);
+  assert.equal((await choose({ tags: '手动' }, { tid: 95, tags: ['其他'] })).tags, '手动');
+  await assert.rejects(choose({}, { tid: 9999, tags: ['合法'] }), /分区/);
+  await assert.rejects(choose({}, { tid: 95, tags: [] }), /标签/);
+  await assert.rejects(choose({}, { tid: 95, tags: ['一,二'] }), /标签/);
+  assert.throws(() => postData({ tid: 'bad' }), /分区/);
+  assert.throws(() => publishArgs('video', postData({}), 'source'), /分区/);
+});
+
+test('生成失败保留失败记录，不上传也不暴露模型异常详情', async (t) => {
+  const ctx = fixture(t);
+  const id = makeReady(ctx, false);
+  const { queue, db, sent } = ctx;
+  const task = db.get(id);
+  await assert.rejects(queue.metadata(task, postData({})), /文稿/);
+  fs.writeFileSync(queue.files(task).report, JSON.stringify([{ zh: '中文视频' }]));
+  t.mock.method(OpenAI.prototype, 'structured', async () => {
+    throw Error('内部错误详情');
+  });
+  db.enqueue(task, postData({ title: '投稿' }), account);
+  await queue.run();
+  assert.equal(sent.length, 0);
+  assert.equal(db.posts()[0].status, 'failed');
+  assert.match(db.posts()[0].error, /尚未上传/);
+  assert.doesNotMatch(db.posts()[0].error, /内部错误详情/);
+});
+test('生成中取消投稿，迟到的建议不会触发上传', async (t) => {
+  const ctx = fixture(t);
+  const id = makeReady(ctx, false);
+  const { queue, db, sent } = ctx;
+  const task = db.get(id);
+  fs.writeFileSync(queue.files(task).report, JSON.stringify([{ zh: '🚀'.repeat(1300) }]));
+  const sample = sampleTranscript(queue.files(task));
+  assert.ok(sample.length <= 2000 && sample.isWellFormed());
+  const post = db.enqueue(task, postData({ title: '模拟投稿' }), account);
+  t.mock.method(OpenAI.prototype, 'structured', async () => {
+    db.set('posts', post, { status: 'failed', error: '已取消投稿' });
+    return { tid: 231, tags: ['测试'] };
+  });
+  await queue.run();
+  assert.equal(sent.length, 0);
+  assert.equal(db.posts()[0].error, '已取消投稿');
+});
 test('只接受 YouTube 的单视频链接', () => {
   for (const value of [
     'https://youtu.be/rvPxbwVfRdk?t=100',
@@ -62,7 +218,8 @@ test('只接受 YouTube 的单视频链接', () => {
     'https://youtube.com/watch?v=x',
   ])
     assert.throws(() => videoId(url));
-  assert.throws(() => postData({ ...config, tags: '' }));
+  assert.equal(postData({ ...config, tags: '' }).tags, '');
+  assert.throws(() => postData({ ...config, tags: '长'.repeat(21) }));
   assert.equal(config.tags, '学习,编程');
 });
 test('原标题和译名均保留，自动命名采用译名，自定义任务名不参与投稿', (t) => {
@@ -110,7 +267,7 @@ test('进度及中英文字幕时间轴', () => {
     { start: 3602.5, end: 3604.25, text: '你好 World' },
   ]);
 });
-test('真实 CLI 只做参数预演，没有上传', async (t) => {
+test('真实 CLI 预演默认公开和显式仅自己可见，不上传视频', async (t) => {
   const { dir } = fixture(t),
     cli = new Bili(dir);
   const args = publishArgs('sample', config, urlFor(task.video));
@@ -127,10 +284,10 @@ test('真实 CLI 只做参数预演，没有上传', async (t) => {
   assert.equal(result.data.preview.precheck.valid, true);
   assert.equal(result.data.preview.submit, 'Web');
   assert.throws(() => receipt(result));
-  const pub = await cli.call(
-    cli.file,
-    publishArgs('sample', { ...config, visibility: 'public' }, urlFor(task.video)),
-  );
+  const defaultPost = postData(postInput);
+  assert.equal(defaultPost.visibility, 'public');
+  const pub = await cli.call(cli.file, publishArgs('sample', defaultPost, urlFor(task.video)));
+  assert.equal(pub.data.dry_run, true);
   assert.equal(pub.data.preview.studio.is_only_self, 0);
   assert.throws(() => postData({ ...config, visibility: 'other' }));
   assert.throws(() =>

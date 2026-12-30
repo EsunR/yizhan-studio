@@ -12,6 +12,9 @@ shared/**
 !backend/
 backend/**
 !backend/package.json
+!cli/
+cli/**
+!cli/package.json
 !backend/server/
 backend/server/**
 !backend/server/*.js

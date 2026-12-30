@@ -89,7 +89,7 @@ test('原声翻译及译文核对显示进度', () => {
 test('智能定制按视频共享音色，独立缓存各起点，前端不获取音色 ID', (t) => {
   const { service, launches, output } = fixture(t);
   const args = { ...params, voice: 'custom' };
-  assert.equal(service.generate(args).customVoiceSaved, false);
+  assert.equal(service.generate({ url, start: args.start }).customVoiceSaved, false);
   const [{ child, args: cli }] = launches;
   assert.equal(cli[cli.indexOf('--voice') + 1], 'custom');
   child.stdout.write('智能定制 · 创建并试听音色\n');

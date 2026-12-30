@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from './migrations.js';
+import { ledgerMigrations } from './schema.js';
 
 export const ASR = 'gpt-transcribe',
   TEXT = 'gpt-6-luna',
@@ -81,10 +82,7 @@ export class Ledger {
     this.folder = folder;
     this.run = randomUUID();
     this.hits = 0;
-    this.db = new DatabaseSync(path.join(folder, '.api.sqlite3'));
-    this.db.exec(
-      'PRAGMA busy_timeout=10000; CREATE TABLE IF NOT EXISTS calls(run,stamp,stage,model,usage,usd REAL,estimated INTEGER,request_id); CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY,data BLOB)',
-    );
+    this.db = openDatabase(path.join(folder, '.api.sqlite3'), ledgerMigrations, { timeout: 10000 });
   }
   get(k) {
     const row = this.db.prepare('SELECT data FROM cache WHERE k=?').get(k);
@@ -120,11 +118,12 @@ export class Ledger {
   }
   summary(run = null) {
     const map = new Map();
-    for (const row of this.db
-      .prepare(
-        'SELECT stage,model,usage,usd,estimated FROM calls WHERE ? IS NULL OR run=? ORDER BY rowid',
-      )
-      .iterate(run, run)) {
+    const sql = 'SELECT stage,model,usage,usd,estimated FROM calls';
+    const rows =
+      run === null
+        ? this.db.prepare(sql + ' ORDER BY rowid').iterate()
+        : this.db.prepare(sql + ' WHERE run=? ORDER BY rowid').iterate(run);
+    for (const row of rows) {
       const { stage, model } = row,
         k = stage + ':' + model;
       if (!map.has(k))

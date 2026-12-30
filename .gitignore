@@ -16,5 +16,7 @@
 node_modules/
 dist/
 *.log
+yizhan.config.json
+/yizhan-studio-cli-*.tgz
 
 backend/bin/

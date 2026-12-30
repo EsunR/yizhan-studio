@@ -769,9 +769,49 @@ p,
 .link svg {
   width: 15px;
 }
-.compare {
+.task-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
   margin-top: 9px;
   font-size: 13px;
+}
+.delete-task {
+  color: var(--gray);
+}
+.delete-task:hover {
+  color: #c73640;
+}
+.delete-dialog {
+  display: grid;
+  gap: 12px;
+}
+.delete-target {
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.delete-target p {
+  margin-top: 4px;
+}
+.btn.confirm-delete {
+  background: #ce3544;
+  border-color: #ce3544;
+  color: white;
+}
+.btn.confirm-delete:hover {
+  background: #b12735;
+}
+.cover-placeholder {
+  align-content: center;
+  gap: 5px;
+  color: #687288;
+  font-size: 12px;
+}
+.cover-placeholder svg {
+  width: 22px;
+  height: 22px;
 }
 .totals small {
   display: block;
@@ -888,6 +928,39 @@ form textarea {
 .pair.task-source {
   grid-template-columns: minmax(0, 1fr) 145px;
 }
+.post-metadata {
+  overflow-wrap: anywhere;
+}
+.metadata-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+  gap: 14px;
+  margin-bottom: -5px;
+}
+.metadata-note .btn {
+  flex: none;
+  height: 33px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.post-fields {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+.post-fields input:not([type='checkbox']) {
+  height: 40px;
+}
+.manual-publish {
+  gap: 12px;
+}
+.manual-publish footer {
+  padding-top: 12px;
+  margin-top: 0;
+}
+.manual-publish .err {
+  margin-top: 0;
+}
 .title-label,
 .post-title {
   display: flex;
@@ -923,7 +996,8 @@ form .post-title textarea {
   overflow-wrap: anywhere;
 }
 @media (max-width: 480px) {
-  .pair.task-source {
+  .pair.task-source,
+  .pair.post-fields {
     grid-template-columns: 1fr;
   }
 }
@@ -1052,7 +1126,7 @@ footer {
     width: 100%;
     margin: 8px 0 0;
     justify-content: center;
-    gap: 45px;
+    gap: clamp(13px, 5vw, 45px);
     height: 45px;
   }
   .workspace {
