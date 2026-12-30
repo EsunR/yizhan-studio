@@ -66,7 +66,18 @@ try {
       verbatimSymlinks: true,
     });
   fs.cpSync('.runtime', runtime, { recursive: true });
-  fs.copyFileSync('README.md', path.join(app, 'README.md'));
+  // Keep the guide and its relative image links usable offline.
+  for (const file of [
+    'README.md',
+    'frontend/public/mark.svg',
+    'docs/advanced.md',
+    'docs/images/yizhan.webp',
+    'docs/images/studio.webp',
+    'docs/images/voices.webp',
+    'docs/images/publish.webp',
+  ]) {
+    fs.cpSync(file, path.join(app, file));
+  }
   for (const [command, entry] of [
     ['start', 'main'],
     ['transcribe', 'cli'],
