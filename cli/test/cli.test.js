@@ -1,24 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import { connect } from 'node:net';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { resolveConfig } from '../src/config.js';
 
 async function harness(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yizhan-cli-'));
   const token = 'yz_' + randomBytes(32).toString('base64url');
   const config = path.join(dir, 'config.json');
   const calls = [];
-  const server = createServer(async (req, res) => {
+  async function handle(req, res) {
     let body = '';
     for await (const data of req) body += data;
     calls.push({ path: req.url, method: req.method, body: body && JSON.parse(body) });
     res.setHeader('content-type', 'application/json');
-    if (req.headers.authorization !== 'Bearer ' + token || req.headers['x-studio'] !== 'local') {
+    if (
+      req.headers.authorization !== 'Bearer ' + token ||
+      req.headers['x-studio'] !== 'local' ||
+      req.headers['proxy-authorization']
+    ) {
       res.statusCode = 401;
       return res.end('{}');
     }
@@ -41,7 +48,8 @@ async function harness(t) {
     if (req.url === '/api/tasks/t/captions?download=1') return res.end('中文字幕');
     res.statusCode = 404;
     res.end('{}');
-  });
+  }
+  const server = createServer(handle);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => {
@@ -49,14 +57,14 @@ async function harness(t) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
   const flags = ['--endpoint', 'http://127.0.0.1', '--port', String(server.address().port)];
-  function run(args, fail = false) {
+  function run(args, fail = false, env = {}) {
     return new Promise((resolve, reject) => {
       const child = execFile(
         process.execPath,
         [path.resolve(import.meta.dirname, '../bin/yizhan.js'), ...args],
         {
           cwd: dir,
-          env: { ...process.env, HOME: dir, USERPROFILE: dir },
+          env: { ...process.env, HOME: dir, USERPROFILE: dir, ...env },
         },
         (error, out, err) => {
           if (out.includes(token) || err.includes(token)) return reject(Error('输出包含令牌'));
@@ -71,8 +79,131 @@ async function harness(t) {
       child.stdin.end(args.includes('--token-stdin') ? token + '\n' : '');
     });
   }
-  return { dir, config, token, flags, run, calls };
+  return { dir, config, token, flags, run, calls, handle };
 }
+
+test('HTTP 接受本机和私有 IPv4，拒绝公网、域名伪装和其他保留地址', async (t) => {
+  const { config, token, flags, run } = await harness(t);
+  const target = (endpoint) => resolveConfig({ config, endpoint, token }, true);
+  for (const host of ['10.0.0.1', '172.16.0.2', '172.31.255.254', '192.168.1.50']) {
+    assert.equal(target(host).origin, 'http://' + host + ':3928');
+    assert.equal(target('http://' + host + ':43928').port, 43928);
+  }
+  for (const host of [
+    '172.15.0.1',
+    '172.32.0.1',
+    '192.168.1.2.example.org',
+    '10.example.org',
+    '169.254.1.1',
+    '203.0.113.1',
+    '0.0.0.0',
+    '[2001:db8::1]',
+  ]) {
+    assert.throws(() => target(host), /HTTPS/);
+  }
+  assert.equal(
+    (
+      await run(['whoami', ...flags, '--token-stdin'], false, {
+        https_proxy: 'invalid',
+        http_proxy: 'invalid',
+        no_proxy: '',
+      })
+    ).username,
+    'demo',
+  );
+  assert.match(
+    await run(['tasks', ...flags, '--token-stdin', '--proxy', 'http://proxy'], true),
+    /直连/,
+  );
+});
+
+test('HTTPS 代理隧道覆盖配置、查询、等待和下载，代理与服务凭据隔离', async (t) => {
+  const { dir, config, run, handle } = await harness(t);
+  const cert = path.join(dir, 'cert.pem');
+  const key = path.join(dir, 'key.pem');
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=studio.test',
+        '-keyout',
+        key,
+        '-out',
+        cert,
+      ],
+      { stdio: 'ignore' },
+    );
+  } catch (e) {
+    if (e.code === 'ENOENT') return t.skip('未安装 openssl');
+    throw e;
+  }
+  const service = createSecureServer(
+    { cert: fs.readFileSync(cert), key: fs.readFileSync(key) },
+    handle,
+  );
+  const proxy = createServer();
+  const tunnels = [];
+  proxy.on('connect', (req, socket, head) => {
+    tunnels.push({
+      target: req.url,
+      auth: req.headers['proxy-authorization'],
+      bearer: req.headers.authorization,
+    });
+    const upstream = connect(service.address().port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on('error', () => upstream.destroy());
+    upstream.on('error', () => socket.destroy());
+  });
+  for (const server of [service, proxy]) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+  }
+  const proxyHost = '127.0.0.1:' + proxy.address().port;
+  const proxyUrl = 'http://demo:secret@' + proxyHost;
+  const env = { NODE_EXTRA_CA_CERTS: cert, https_proxy: 'invalid', no_proxy: '*' };
+  const args = ['--endpoint', 'https://studio.test:8443', '--token-stdin', '--config', config];
+  const saved = await run(['config', 'set', ...args, '--proxy', proxyUrl], false, env);
+  assert.equal(saved.proxy, 'http://' + proxyHost);
+  const using = (args) => run([...args, '--config', config], false, env);
+  assert.deepEqual(await using(['config', 'show']), saved);
+  assert.equal((await using(['whoami'])).username, 'demo');
+  assert.equal(
+    (await using(['transcribe', 'https://youtu.be/abcdefghijk', '--wait'])).task.id,
+    't',
+  );
+  await using(['download', 't', 'captions', '-o', 'remote.srt']);
+  assert.equal(fs.readFileSync(path.join(dir, 'remote.srt'), 'utf8'), '中文字幕');
+  assert.ok(tunnels.length >= 4);
+  for (const tunnel of tunnels) {
+    assert.equal(tunnel.target, 'studio.test:8443');
+    assert.equal(tunnel.bearer, undefined);
+    assert.equal(tunnel.auth, 'Basic ' + Buffer.from('demo:secret').toString('base64'));
+  }
+  assert.equal((await using(['config', 'show', '--no-proxy'])).proxy, '直连');
+  const auto = { ...env, https_proxy: 'http://' + proxyHost, no_proxy: 'other.test' };
+  await run(['config', 'set', '--config', config, '--proxy', 'auto'], false, auto);
+  assert.equal(tunnels.at(-1).auth, undefined);
+  assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(config)), 'proxy'));
+  const bad = await run(['tasks', '--config', config, '--proxy', 'ftp://user:secret@proxy'], true);
+  assert.match(bad, /代理地址无效/);
+  assert.doesNotMatch(bad, /secret/);
+  assert.match(
+    await run(['tasks', '--config', config, '--proxy', proxyUrl, '--no-proxy'], true),
+    /不能同时/,
+  );
+});
 
 test('参数、配置文件、凭据绑定及安全下载', async (t) => {
   const { dir, config, token, flags, run } = await harness(t);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { resolveConfig, saveConfig } from '../src/config.js';
+import { proxyLabel, resolveConfig, saveConfig } from '../src/config.js';
 import { client } from '../src/client.js';
 import { readFileSync } from 'node:fs';
 
@@ -8,7 +8,7 @@ const defaultVoice = 'custom';
 const help = `译站 CLI · yizhan <命令> [参数]
 
   config set                         校验并保存连接信息
-  config show                        显示配置路径和服务地址，隐藏令牌
+  config show                        显示配置路径、服务地址和代理，隐藏凭据
   whoami                             查看译站用户、密钥配置状态与 B 站账号
   transcribe <YouTube URL>           创建中文转录任务
   tasks                              列出任务
@@ -22,6 +22,10 @@ const help = `译站 CLI · yizhan <命令> [参数]
 连接   --endpoint http://127.0.0.1 --port 3928 --token <令牌>
        --token-stdin 从管道读取令牌，--config <文件> 指定配置
        默认使用 ~/.config/yizhan/config.json
+       本机和可信局域网私有 IPv4 可用 HTTP，公网端点需 HTTPS
+代理   --proxy <地址> 为 HTTPS 端点指定 HTTP、HTTPS 或 SOCKS5 代理
+       --no-proxy 强制直连，--proxy auto 恢复环境变量代理
+       默认本机和内网直连，公网读取 HTTPS_PROXY、HTTP_PROXY、ALL_PROXY 和 NO_PROXY
 转录   --resolution 1080 --voice ${defaultVoice} --name <任务名称>
        默认使用智能定制音色，可指定 cedar、marin、alloy、coral、ash 或 adaptive（原声自适应）
        --publish --yes 转录完成后自动投稿
@@ -31,7 +35,7 @@ const help = `译站 CLI · yizhan <命令> [参数]
 通用   --wait 等待转录或投稿结束，输出 JSON，进度写到 stderr
        --help 显示帮助，--version 显示版本
 `;
-const connection = ['endpoint', 'port', 'token', 'token-stdin', 'config'];
+const connection = ['endpoint', 'port', 'token', 'token-stdin', 'config', 'proxy', 'no-proxy'];
 const posting = ['title', 'tid', 'tags', 'description', 'visibility', 'uid', 'yes'];
 const commands = {
   config: [1],
@@ -50,7 +54,7 @@ function parse() {
   for (const name of [...connection, ...posting, 'resolution', 'voice', 'name', 'output', 'search'])
     options[name] = { type: 'string' };
   options.output.short = 'o';
-  for (const name of ['yes', 'wait', 'publish', 'token-stdin', 'help', 'version'])
+  for (const name of ['yes', 'wait', 'publish', 'token-stdin', 'no-proxy', 'help', 'version'])
     options[name] = { type: 'boolean' };
   options.help.short = 'h';
   options.version.short = 'v';
@@ -107,6 +111,7 @@ async function main() {
       file: settings.file,
       endpoint: settings.endpoint,
       port: settings.port,
+      proxy: proxyLabel(settings),
       token: '已配置',
     };
   }

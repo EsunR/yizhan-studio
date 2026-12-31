@@ -112,6 +112,10 @@ Docker 用户可直接修改 `compose.yaml`，将 `ports` 中的 `127.0.0.1` 改
 
 使用公网域名时，先在本机修改管理员初始密码。将 `YIZHAN_PUBLIC_ORIGIN` 设为浏览器使用的完整 HTTPS 来源，例如 `https://studio.example.com`。Nginx 需要保留原始 `Host` 和 `Origin`，并设置 `X-Forwarded-Proto`。同机部署可保持默认的本机端口绑定，无需开启局域网访问。详见 [Nginx 配置与 403 排查](docs/advanced.md#nginx-https-反向代理)。
 
+## CLI 远程连接
+
+从 `yizhan-studio-cli@1.2.0` 起，可信局域网可通过私有 IPv4 地址直连，例如 `http://192.168.1.20:3928`。公网端点仍需 HTTPS。可用 `--proxy http://127.0.0.1:7890` 指定代理，或用 `--no-proxy` 临时直连。详见 [CLI 连接与代理配置](https://github.com/EsunR/yizhan-studio/blob/main/cli/README.md#局域网-http)。
+
 ## AI Agent 调用指南
 
 用上面任意一种方式启动译站后，就可以通过 [`yizhan-video` Skill](https://github.com/EsunR/yizhan-studio/tree/main/skills/yizhan-video) 让 AI Agent 转译视频、查询进度和费用、下载成片或投稿到 B 站。

@@ -11,7 +11,7 @@ npx yizhan-studio-cli --help
 npx yizhan-studio-cli --version
 ```
 
-下文命令中的 `yizhan` 均可替换为 `npx yizhan-studio-cli`，两种方式共用同一份配置。自动化脚本可指定版本，例如 `npx --yes yizhan-studio-cli@1.0.1 tasks`。包名前的 `--yes` 只确认安装，向 B 站投稿仍需在投稿参数中单独加入 `--yes`。
+下文命令中的 `yizhan` 均可替换为 `npx yizhan-studio-cli@latest`，两种方式共用同一份配置。自动化脚本可指定版本，例如 `npx --yes yizhan-studio-cli@1.2.0 tasks`。包名前的 `--yes` 只确认安装，向 B 站投稿仍需在投稿参数中单独加入 `--yes`。
 
 ## 连接译站
 
@@ -44,7 +44,39 @@ PowerShell 可使用 `Get-Clipboard | yizhan config set --endpoint http://127.0.
 }
 ```
 
-命令行参数优先。换服务地址或端口请同时提供新令牌。远程服务需使用 HTTPS，客户端不跟随重定向。原版服务默认只监听本机，可以通过 SSH 本地端口转发连接。使用 HTTPS 反向代理时将上游 Host 设置为服务允许的本地地址和端口，保留 Authorization 和 X-Studio 请求头，限制网络访问范围。
+命令行参数优先。换服务地址或端口请同时提供新令牌，CLI 不会沿用其他端点保存的令牌或代理。客户端不跟随重定向。
+
+## 局域网 HTTP
+
+CLI 1.2.0 起允许本机和私有 IPv4 地址通过 HTTP 直连，包括 `10.0.0.0/8`、`172.16.0.0/12` 和 `192.168.0.0/16`。服务端需开启 `YIZHAN_ALLOW_LAN=1`，Docker 还需调整端口映射。HTTP 会明文传输令牌和数据，仅在可信内网使用。域名和公网 IP 仍需 HTTPS。
+
+```sh
+pbpaste | yizhan config set --endpoint http://192.168.1.20 --port 3928 --token-stdin
+yizhan whoami
+```
+
+## 通过代理连接 HTTPS 端点
+
+将 `--endpoint` 设为译站的 HTTPS 地址，将 `--proxy` 设为客户端使用的代理地址。支持 HTTP、HTTPS 和 SOCKS5 代理。译站部署在 Nginx 后面时，请按[服务端反代说明](https://github.com/EsunR/yizhan-studio/blob/main/docs/advanced.md#nginx-https-反向代理)配置公网来源和转发头。无需额外的客户端代理时可省略 `--proxy`。
+
+```sh
+# 验证连接并为该端点保存代理
+pbpaste | yizhan config set --endpoint https://studio.example.com --proxy http://127.0.0.1:7890 --token-stdin
+yizhan config show
+yizhan whoami
+
+# 仅对本次命令切换代理或直连
+yizhan tasks --proxy socks5://127.0.0.1:1080
+yizhan whoami --no-proxy
+
+# 保存直连设置，或恢复自动读取环境变量
+yizhan config set --no-proxy
+yizhan config set --proxy auto
+```
+
+代理适用于身份验证、任务操作、等待和下载。优先级为本次命令参数、当前端点保存的设置、环境变量。自动模式下，本机和内网 IP 直连，公网 HTTPS 依次读取 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，并遵循 `NO_PROXY`。同名变量优先读取小写形式。显式指定或保存的代理优先于 `NO_PROXY`。代理失败时不会自动改为直连。
+
+`config show` 隐藏令牌及代理账号密码。通过 `config set --proxy` 保存的地址会明文写入配置文件，包括其中的认证信息。需要认证时建议通过环境变量传入，CLI 不会将环境变量中的代理写入配置。
 
 ## 日常操作
 

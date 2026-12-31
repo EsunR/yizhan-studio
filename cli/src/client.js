@@ -1,12 +1,39 @@
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { Agent, EnvHttpProxyAgent, ProxyAgent, fetch } from 'undici';
+import { localHost, proxyUrl } from './config.js';
 
-export function client({ origin, token }) {
+function dispatcherFor(origin, proxy) {
+  if (proxy === false || (!proxy && localHost(new URL(origin).hostname))) return new Agent();
+  const env = process.env;
+  const address =
+    proxy ||
+    env.https_proxy ||
+    env.HTTPS_PROXY ||
+    env.http_proxy ||
+    env.HTTP_PROXY ||
+    env.all_proxy ||
+    env.ALL_PROXY;
+  if (!address) return new Agent();
+  const uri = proxyUrl(address).href;
+  try {
+    // An explicit proxy overrides the environment, including NO_PROXY.
+    if (proxy) return new ProxyAgent(uri);
+    return new EnvHttpProxyAgent({ httpProxy: '', httpsProxy: uri });
+  } catch {
+    throw Error('代理配置无效，请检查代理地址和认证信息');
+  }
+}
+
+export function client({ origin, token, proxy }) {
+  let dispatcher;
   async function request(route, body, output) {
+    dispatcher ??= dispatcherFor(origin, proxy);
     let response;
     try {
       response = await fetch(origin + '/api/' + route, {
+        dispatcher,
         method: body ? 'POST' : 'GET',
         headers: {
           Authorization: 'Bearer ' + token,
@@ -23,7 +50,7 @@ export function client({ origin, token }) {
       throw Error(
         '无法连接 ' +
           origin +
-          '，请检查服务和端口。' +
+          '，请检查服务、端口和代理设置。' +
           (body ? '提交结果未知，请先查询状态，避免重复操作。' : ''),
       );
     }

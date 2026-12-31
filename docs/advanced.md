@@ -72,6 +72,8 @@ yizhan publish TASK_ID --visibility private --yes
 
 默认配置文件为 `~/.config/yizhan/config.json`，内含明文令牌，请妥善保管。可用 `--config` 切换文件，或用 `--endpoint`、`--port`、`--token` 单次调用。改密或停用账号时撤销全部令牌，退出浏览器会话不会撤销。投稿默认公开，需传入 `--yes` 确认。详见 [CLI 使用说明](https://github.com/EsunR/yizhan-studio/blob/main/cli/README.md)。
 
+CLI 1.2.0 起，开启局域网访问后可用 `--endpoint http://192.168.1.20 --port 3928` 连接私有 IPv4 地址。HTTP 明文传输令牌，仅在可信内网使用。公网服务请使用 HTTPS。若需要客户端代理，可在 `config set` 或单次命令中加 `--proxy http://127.0.0.1:7890`，支持 HTTP、HTTPS、SOCKS5。用 `--no-proxy` 直连，`--proxy auto` 恢复自动选择。自动模式默认直连本机和内网 IP，公网读取 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。客户端代理只影响 CLI 到译站的连接，服务端的 Nginx 反代配置见[下文](#nginx-https-反向代理)。
+
 开发时使用 `npm run cli -- --help`。从仓库根目录运行 `npm pack -w cli` 生成可本地安装的包。维护者可通过 `npm publish -w cli --access public` 独立发布 CLI，后续发布先递增 CLI 子包版本并同步锁文件。
 
 ### 让 AI Agent 调用译站

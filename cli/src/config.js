@@ -2,8 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 
 export const defaultFile = path.join(os.homedir(), '.config', 'yizhan', 'config.json');
+
+export function localHost(host) {
+  return (
+    ['localhost', '127.0.0.1', '[::1]'].includes(host) ||
+    (isIPv4(host) && /^(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(host))
+  );
+}
+
+export function proxyUrl(value) {
+  try {
+    const url = new URL(value);
+    if (
+      !['http:', 'https:', 'socks5:'].includes(url.protocol) ||
+      !url.hostname ||
+      url.port === '0' ||
+      (url.pathname && url.pathname !== '/') ||
+      url.search ||
+      url.hash
+    )
+      throw Error();
+    return url;
+  } catch {
+    throw Error('代理地址无效，请使用 http://、https:// 或 socks5:// 主机和端口');
+  }
+}
 
 function location(endpoint, port) {
   let url;
@@ -21,8 +47,8 @@ function location(endpoint, port) {
     url.hash
   )
     throw Error('端点仅包含协议和主机，请勿填写账号、路径或查询参数');
-  if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
-    throw Error('远程端点请使用 HTTPS，本地可使用 http://127.0.0.1');
+  if (url.protocol === 'http:' && !localHost(url.hostname))
+    throw Error('仅本机和局域网私有 IPv4 地址可使用 HTTP，公网端点请使用 HTTPS');
   const number = Number(port ?? (url.port || (url.protocol === 'https:' ? 443 : 3928)));
   if (!Number.isInteger(number) || number < 1 || number > 65535) throw Error('端口需为 1–65535');
   url.port = String(number);
@@ -63,10 +89,27 @@ export function resolveConfig(flags, writing = false) {
   }
   if (!token) throw Error('请使用 --token、--token-stdin 或先运行 yizhan config set');
   if (!/^yz_[A-Za-z0-9_-]{43}$/.test(token)) throw Error('请使用译站设置页签发的 CLI 令牌');
-  return { file, ...target, token };
+  if (flags['no-proxy'] && flags.proxy !== undefined)
+    throw Error('--proxy 和 --no-proxy 不能同时使用');
+  const savedProxy = previous?.origin === target.origin ? saved.proxy : undefined;
+  let proxy = flags['no-proxy'] ? false : (flags.proxy ?? savedProxy);
+  if (proxy === 'auto') proxy = undefined;
+  if (proxy !== undefined && proxy !== false) {
+    if (target.origin.startsWith('http:')) throw Error('代理仅支持 HTTPS 端点，HTTP 端点请直连');
+    proxy = proxyUrl(proxy).href;
+  }
+  return { file, ...target, token, proxy };
 }
 
-export function saveConfig({ file, endpoint, port, token }) {
+export function proxyLabel({ origin, proxy }) {
+  if (proxy) {
+    const url = proxyUrl(proxy);
+    return url.protocol + '//' + url.host;
+  }
+  return proxy === false || localHost(new URL(origin).hostname) ? '直连' : '自动（环境变量）';
+}
+
+export function saveConfig({ file, endpoint, port, token, proxy }) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   if (fs.existsSync(file)) {
     const stat = fs.lstatSync(file);
@@ -74,7 +117,7 @@ export function saveConfig({ file, endpoint, port, token }) {
   }
   const temp = file + '.' + randomUUID();
   try {
-    fs.writeFileSync(temp, JSON.stringify({ endpoint, port, token }, null, 2) + '\n', {
+    fs.writeFileSync(temp, JSON.stringify({ endpoint, port, token, proxy }, null, 2) + '\n', {
       mode: 0o600,
       flag: 'wx',
     });

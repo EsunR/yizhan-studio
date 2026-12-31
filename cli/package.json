@@ -1,6 +1,6 @@
 {
   "name": "yizhan-studio-cli",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "译站命令行客户端，在译站服务上转录 YouTube 视频、下载中文成片和向 B 站投稿",
   "type": "module",
   "bin": { "yizhan": "bin/yizhan.js" },
@@ -12,5 +12,8 @@
     "type": "git",
     "url": "git+https://github.com/EsunR/yizhan-studio.git",
     "directory": "cli"
+  },
+  "dependencies": {
+    "undici": "^7.30.5"
   }
 }
