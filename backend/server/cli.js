@@ -6,13 +6,14 @@ import { createInterface } from 'node:readline/promises';
 import { videoId } from './db.js';
 import { defaultVoice, voices } from '../../shared/voices.js';
 import { workspacePaths } from './paths.js';
+import { originalMix } from './mix.js';
 import { run } from './pipeline.js';
 
 process.umask(0o077);
 const help =
   'node backend/server/cli.js [YouTube 链接 | --local 视频] [-r 1080p] [--voice ' +
   voices.join('|') +
-  '] [--preview --start 秒] [--jobs 1-8] [--render-again] [-o 输出目录] [--font 中文字体]' +
+  '] [--original-mix 8,80|rnnoise:35,80] [--preview --start 秒] [--jobs 1-8] [--render-again] [-o 输出目录] [--font 中文字体]' +
   `\n默认音色为 ${defaultVoice}（智能定制音色）`;
 async function main() {
   const str = { type: 'string' },
@@ -24,6 +25,7 @@ async function main() {
       resolution: { ...str, short: 'r', default: '1080' },
       voice: { ...str, default: defaultVoice },
       local: str,
+      'original-mix': str,
       preview: flag,
       start: { ...str, default: '0' },
       jobs: { ...str, default: '4' },
@@ -79,6 +81,7 @@ async function main() {
     output: path.resolve(v.output ?? workspace.output),
     resolution,
     voice: v.voice,
+    originalMix: originalMix(v['original-mix']),
     preview: v.preview,
     start,
     font: v.font,

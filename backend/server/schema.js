@@ -74,6 +74,21 @@ export const studioMigrations = [
       `);
     },
   },
+  {
+    version: 4,
+    up(db) {
+      db.exec("ALTER TABLE tasks ADD COLUMN originalMix TEXT NOT NULL DEFAULT ''");
+    },
+  },
+  {
+    version: 5,
+    up(db) {
+      db.exec(`
+        ALTER TABLE tasks ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN nextRetryAt INTEGER;
+      `);
+    },
+  },
 ];
 
 export const userMigrations = [

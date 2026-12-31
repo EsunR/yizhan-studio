@@ -1,7 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { voices } from '../../shared/voices.js';
-import { RATE, raw, ff, stamp, clean, split } from './audio.js';
+import { RATE, raw, ff, stamp, clean, scanSource, readPcm } from './audio.js';
+import { usesRNNoise } from '../../shared/mix.js';
+import { checkRNNoise } from './rnnoise.js';
+import { renderName } from './mix.js';
 import { Ledger, write } from './ledger.js';
 import { OpenAI } from './openai.js';
 import { adaptive, audit, bindVoice, locked, narrate } from './dub.js';
@@ -27,7 +30,7 @@ async function parallel(items, jobs, label, fn) {
 }
 const batches = (items, n) =>
   Array.from({ length: Math.ceil(items.length / n) }, (_, i) => items.slice(i * n, i * n + n));
-const dubbed = (voice) => '普通话AI配音-' + voice + '.mp4';
+const dubbed = (voice, mix) => '普通话AI配音-' + renderName(voice, mix) + '.mp4';
 
 export async function processVideo(api, file, folder, root, opts, sourceAudio) {
   const { voice, jobs, font, renderAgain } = opts;
@@ -35,25 +38,24 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
   console.log(
     '实际画面 ' + info.width + '×' + info.height + '，时长 ' + info.duration.toFixed(2) + ' 秒',
   );
-  const out = path.join(folder, dubbed(voice)),
-    srt = path.join(folder, '中文字幕-' + voice + '.srt'),
-    report = path.join(folder, '文稿与校验-' + voice + '.json');
+  const name = renderName(voice, opts.originalMix);
+  const out = path.join(folder, dubbed(voice, opts.originalMix)),
+    srt = path.join(folder, '中文字幕-' + name + '.srt'),
+    report = path.join(folder, '文稿与校验-' + name + '.json');
   if (!renderAgain && [out, srt, report].every((f) => fs.existsSync(f))) {
     console.log('已有成片，跳过处理。');
     return;
   }
   const tmp = fs.mkdtempSync(path.join(folder, '.render-'));
   const audio = tmp + '/dub.pcm';
-  let fd;
+  let fd, input;
   try {
     const samples = Math.round(info.duration * RATE);
-    const pcm = (
-      sourceAudio
-        ? fs.readFileSync(sourceAudio)
-        : ff(['-i', file, '-map', '0:a:0', '-vn', ...raw, 'pipe:1'])
-    ).subarray(0, samples * 2);
-    const source = (c) => pcm.subarray(c.start * 2, c.end * 2);
-    let clips = split(pcm);
+    const pcm = sourceAudio || tmp + '/source.pcm';
+    if (!sourceAudio) ff(['-i', file, '-map', '0:a:0', '-vn', ...raw, pcm]);
+    input = fs.openSync(pcm, 'r');
+    const source = (c) => readPcm(input, c.start, Buffer.allocUnsafe((c.end - c.start) * 2));
+    let clips = scanSource(input, samples);
     console.log('分出 ' + clips.length + ' 个语音片段');
     if (voice !== 'adaptive') {
       await parallel(clips, jobs, '原声转写', async (c) => {
@@ -64,7 +66,7 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
       clips = clips.filter((c) => clean(c.zh));
     }
     if (!clips.length) throw Error('没有检测到可配音的解说内容');
-    if (voice === 'custom') await bindVoice(api, root, clips, pcm);
+    if (voice === 'custom') await bindVoice(api, root, clips, source);
     const subs = captions(info, font);
     fd = fs.openSync(audio, 'w');
     fs.ftruncateSync(fd, samples * 2);
@@ -79,6 +81,7 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
           const { samples: a, details } =
             voice === 'adaptive' ? await adaptive(api, c, source(c)) : await narrate(api, c);
           c.details = details;
+          c.hasDub = a.length > 0;
           if (a.length) fs.writeSync(fd, a, 0, a.byteLength, c.start * 2);
           c.cues = subs.cues(c, a, details.split);
         } catch (e) {
@@ -86,6 +89,9 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
         }
       },
     );
+    fs.closeSync(input);
+    input = null;
+    if (!sourceAudio) fs.unlinkSync(pcm);
     fs.closeSync(fd);
     fd = null;
     if (voice === 'adaptive')
@@ -100,7 +106,7 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
     write(report, records);
     const count = records.filter((c) => c.review).length;
     if (count) console.log(count + ' 段建议人工复核，详见 ' + report);
-    render({
+    await render({
       file,
       tmp,
       info,
@@ -108,10 +114,13 @@ export async function processVideo(api, file, folder, root, opts, sourceAudio) {
       cues: clips.flatMap((c) => c.cues),
       out,
       audio,
+      clips: clips.filter((c) => c.hasDub),
+      originalMix: opts.originalMix,
       srt,
     });
     console.log('成片  ' + out + '\n字幕  ' + srt);
   } finally {
+    if (input != null) fs.closeSync(input);
     if (fd != null) fs.closeSync(fd);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -143,7 +152,7 @@ async function preview(api, url, root, folder, work, opts) {
     }
   }
   for (const id of voices) {
-    const name = dubbed(id),
+    const name = dubbed(id, opts.originalMix),
       source = existing(name),
       target = path.join(dest, id, name);
     if (source && !fs.existsSync(target)) {
@@ -151,7 +160,7 @@ async function preview(api, url, root, folder, work, opts) {
       excerpt(source, target, start);
     }
   }
-  if (opts.renderAgain || !fs.existsSync(path.join(work, dubbed(voice))))
+  if (opts.renderAgain || !fs.existsSync(path.join(work, dubbed(voice, opts.originalMix))))
     await processVideo(api, file, work, root, opts, pcm);
   console.log('试听目录  ' + dest);
 }
@@ -159,6 +168,7 @@ export async function run(
   opts,
   makeApi = (ledger, voice) => new OpenAI(ledger, voice, undefined, opts.userId),
 ) {
+  if (usesRNNoise(opts.originalMix)) checkRNNoise();
   const { output, vid, local, resolution, voice, start } = opts;
   const root = path.join(output, vid),
     folder = path.join(root, local ? 'original' : resolution + 'p');

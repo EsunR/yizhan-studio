@@ -34,12 +34,12 @@ function valid(p) {
     p.prompt.trim()
   );
 }
-function describe(clips, pcm) {
+function describe(clips, source) {
   const parts = [];
   let count = 0,
     chars = 0;
   for (const c of clips) {
-    parts.push(pcm.subarray(2 * c.start, 2 * c.end));
+    parts.push(source(c));
     count += c.end - c.start;
     chars += clean(c.zh).length;
     if (count >= 25 * RATE) break;
@@ -67,7 +67,7 @@ function describe(clips, pcm) {
     ', conversational pace. An engaging presenter speaking to a colleague. Relaxed vowels, precise consonants, brief natural pauses and subtle emphasis. Keep a consistent timbre.';
   return { type: 'prompt', prompt, pitch_hz: pitch };
 }
-export async function bindVoice(api, folder, clips, pcm) {
+export async function bindVoice(api, folder, clips, source) {
   return locked(
     folder,
     'voice-lock',
@@ -82,13 +82,13 @@ export async function bindVoice(api, folder, clips, pcm) {
         return;
       }
       if (
-        fs.globSync(['previews/*/custom/普通话AI配音-custom.mp4', '*/普通话AI配音-custom.mp4'], {
+        fs.globSync(['previews/*/custom/普通话AI配音-custom*.mp4', '*/普通话AI配音-custom*.mp4'], {
           cwd: folder,
         }).length
       )
         throw Error('定制音色记录丢失，请恢复 .custom-voice.json');
       console.log('智能定制 · 分析原声音高与语速');
-      const description = describe(clips, pcm);
+      const description = describe(clips, source);
       for (let attempt = 0; attempt < 2; attempt++) {
         console.log(attempt ? '智能定制 · 音高偏差过大，重新选声' : '智能定制 · 创建并试听音色');
         let p;

@@ -49,7 +49,12 @@ test('v1.0.0 任务和投稿升级包含尚未写回主库的 WAL 数据，重�
   assert.equal(version(old), 0);
   const current = use(new Store(file).db);
   assert.equal(version(current), studioMigrations.length);
-  assert.deepEqual(rows(current), expected);
+  const upgraded = rows(current);
+  assert.equal(upgraded[0][0].originalMix, '');
+  assert.deepEqual(upgraded, [
+    [{ __proto__: null, ...expected[0][0], originalMix: '', retryCount: 0, nextRetryAt: null }],
+    expected[1],
+  ]);
   assert.equal(backups().length, 1);
   const copy = use(new DatabaseSync(backups()[0], { readOnly: true }));
   assert.equal(version(copy), 0);
@@ -60,7 +65,7 @@ test('v1.0.0 任务和投稿升级包含尚未写回主库的 WAL 数据，重�
     undefined,
   );
   assert.ok(current.prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks_created'").get());
-  assert.deepEqual(rows(use(new Store(file).db)), expected);
+  assert.deepEqual(rows(use(new Store(file).db)), upgraded);
   assert.equal(backups().length, 1);
 });
 
@@ -70,7 +75,7 @@ test('任务库 v2 升到 v3，保留投稿去重约束，删除任务保留投�
   old.exec(seed);
   const expected = rows(old);
   old.close();
-  const db = use(openDatabase(file, studioMigrations));
+  const db = use(openDatabase(file, studioMigrations.slice(0, 3)));
   assert.equal(version(db), 3);
   assert.deepEqual(rows(db), expected);
   assert.equal(backups().length, 1);
@@ -96,6 +101,66 @@ test('任务库 v2 升到 v3，保留投稿去重约束，删除任务保留投�
     fresh.prepare('pragma table_info(posts)').all(),
   );
   assert.equal(backups().length, 1);
+});
+
+test('任务库 v3 升级后旧任务关闭混音，新任务保存音量，重启不重复备份', (t) => {
+  const { file, use, backups, dir } = fixture(t);
+  const old = use(openDatabase(file, studioMigrations.slice(0, 3)));
+  old.exec(seed);
+  const before = rows(old);
+  old.close();
+  const store = new Store(file);
+  use(store.db);
+  assert.equal(version(store.db), studioMigrations.length);
+  assert.deepEqual(rows(store.db), [
+    [{ __proto__: null, ...before[0][0], originalMix: '', retryCount: 0, nextRetryAt: null }],
+    before[1],
+  ]);
+  assert.equal(backups().length, 1);
+  const copy = use(new DatabaseSync(backups()[0], { readOnly: true }));
+  assert.equal(version(copy), 3);
+  assert.deepEqual(rows(copy), before);
+  const task = { video: 'abc12345678', title: '测试', resolution: 720, voice: 'ash' };
+  const id = store.add({ ...task, originalMix: '8,80' });
+  store.db.close();
+  const reopened = new Store(file);
+  use(reopened.db);
+  assert.equal(reopened.get(id).originalMix, '8,80');
+  const fresh = new Store(path.join(dir, 'fresh.sqlite3'));
+  use(fresh.db);
+  assert.equal(fresh.get(fresh.add(task)).originalMix, '');
+  assert.equal(backups().length, 1);
+});
+
+test('任务库 v4 升级保留混音与投稿，旧任务和新任务默认没有计划重试', (t) => {
+  const { file, use, backups, dir } = fixture(t);
+  const old = use(openDatabase(file, studioMigrations.slice(0, -1)));
+  old.exec(seed + "UPDATE tasks SET originalMix='8,80'");
+  const before = rows(old);
+  old.close();
+  const fresh = new Store(path.join(dir, 'fresh.sqlite3'));
+  use(fresh.db);
+  const id = fresh.add({ video: 'abcdefghijk', title: '测试', resolution: 720, voice: 'ash' });
+  assert.equal(fresh.get(id).retryCount, 0);
+  assert.equal(fresh.get(id).nextRetryAt, null);
+  assert.deepEqual(backups(), []);
+  const store = new Store(file);
+  use(store.db);
+  assert.equal(version(store.db), 5);
+  assert.deepEqual(rows(store.db), [
+    [{ __proto__: null, ...before[0][0], retryCount: 0, nextRetryAt: null }],
+    before[1],
+  ]);
+  store.set('tasks', 'a', { retryCount: 4, nextRetryAt: 123456 });
+  store.db.close();
+  const reopened = new Store(file);
+  use(reopened.db);
+  assert.equal(reopened.get('a').retryCount, 4);
+  assert.equal(reopened.get('a').nextRetryAt, 123456);
+  assert.equal(backups().length, 1);
+  const copy = use(new DatabaseSync(backups()[0], { readOnly: true }));
+  assert.equal(version(copy), 4);
+  assert.deepEqual(rows(copy), before);
 });
 
 test('v1.0.0 费用与二进制音频缓存升级后可以直接复用', (t) => {

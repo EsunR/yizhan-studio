@@ -26,6 +26,7 @@ RUN node scripts/tools.js
 COPY scripts/build.js ./scripts/
 COPY shared/ ./shared/
 COPY backend/server/ ./backend/server/
+COPY backend/models/ ./backend/models/
 COPY frontend/ ./frontend/
 RUN npm run build
 
@@ -36,7 +37,9 @@ RUN install -d -m 0700 -o node -g node /app/data
 USER node
 RUN backend/bin/yt-dlp --version && backend/node_modules/.bin/biliup --version \
     && node -e "require('./backend/node_modules/node-pty'); require('./backend/node_modules/@napi-rs/canvas')" \
-    && node backend/server/cli.js --help
+    && node backend/server/cli.js --help \
+    && ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=48000:cl=stereo -t 0.1 \
+        -af arnndn=m=backend/models/sh.rnnn:mix=-1 -f null -
 VOLUME ["/app/data"]
 EXPOSE 3928
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

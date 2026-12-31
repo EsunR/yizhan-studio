@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { defaultVoice, voices } from '../../shared/voices.js';
 import { check, videoId } from './db.js';
+import { mixArgs, originalMix, renderName } from './mix.js';
 import { root, urlFor } from './queue.js';
 
 function startTime(value) {
@@ -50,33 +51,39 @@ export class Previews {
     return [...this.costs.values()].reduce((a, b) => a + b, 0);
   }
 
-  file(video, offset, voice) {
+  file(video, offset, voice, mix) {
     check(/^[\w-]{11}$/.test(video) && ['original', ...voices].includes(voice), '找不到试听', 404);
     const folder = path.join(this.output, video, 'previews', String(startTime(offset)));
     return voice === 'original'
       ? path.join(folder, 'original.mp4')
-      : path.join(folder, voice, '普通话AI配音-' + voice + '.mp4');
+      : path.join(folder, voice, '普通话AI配音-' + renderName(voice, mix) + '.mp4');
   }
 
-  state({ url, start = 0 }) {
+  state({ url, start = 0, originalMix: value }) {
+    const mix = originalMix(value);
     const video = videoId(url);
     start = startTime(start);
     const clips = {};
     for (const voice of ['original', ...voices]) {
-      const file = this.file(video, start, voice);
+      const file = this.file(video, start, voice, mix);
       if (!fs.existsSync(file)) continue;
       const ledger = path.join(path.dirname(file), 'costs.json');
       clips[voice] = {
-        src: '/api/previews/' + [video, start, voice].join('/'),
+        src:
+          '/api/previews/' +
+          [video, start, voice].join('/') +
+          (mix && voice !== 'original' ? '?originalMix=' + mix : ''),
         cost: this.costs.get(ledger) || 0,
         warnings:
           voice === 'original'
             ? []
-            : warnings(path.join(path.dirname(file), '文稿与校验-' + voice + '.json')),
+            : warnings(
+                path.join(path.dirname(file), '文稿与校验-' + renderName(voice, mix) + '.json'),
+              ),
       };
     }
     const job = this.job;
-    const current = job && job.video === video && job.start === start;
+    const current = job && job.video === video && job.start === start && job.mix === mix;
     return {
       video,
       start,
@@ -89,12 +96,13 @@ export class Previews {
   generate(params, beforeStart = () => {}) {
     const { voice = defaultVoice } = params;
     check(voices.includes(voice), '音色无效');
+    const mix = originalMix(params.originalMix);
     const state = this.state(params);
     if (state.clips[voice] || (state.job?.stage && state.job.voice === voice)) return state;
     check(!this.child, '另一个试听正在生成，请稍后再试。', 409);
     beforeStart();
     const { video, start } = state;
-    const job = (this.job = { video, start, voice, stage: '正在准备原片' });
+    const job = (this.job = { video, start, voice, mix, stage: '正在准备原片' });
     const child = (this.child = this.launch(
       process.execPath,
       [
@@ -107,6 +115,7 @@ export class Previews {
         String(start),
         '--voice',
         voice,
+        ...mixArgs(mix),
         '--output',
         this.output,
       ],
@@ -121,6 +130,7 @@ export class Previews {
         if (/^(配音恢复 |智能定制 · |智能定制配音及回听校验 )/.test(line)) job.stage = line.trim();
         if (voice === 'custom' && /^(原声转写|中文翻译) /.test(line)) job.stage = line.trim();
         if (line.startsWith('译文核对 ')) job.stage = '核对译文';
+        if (line.startsWith('正在处理 RNNoise')) job.stage = line;
         if (line.startsWith('正在合成')) job.stage = '合成试听视频';
         if (/^(处理失败|ERROR:|本地命令失败)/.test(line))
           error = line.replace(/https?:\/\/\S+|sk-[\w-]+/g, '[已隐藏]').slice(0, 210);
@@ -130,7 +140,7 @@ export class Previews {
       error = '无法启动试听，请检查 Node.js 环境。';
     });
     child.once('close', (code) => {
-      const file = this.file(video, start, voice);
+      const file = this.file(video, start, voice, mix);
       const ledger = path.join(path.dirname(file), 'costs.json');
       this.costs.set(ledger, cost(ledger));
       this.child = null;

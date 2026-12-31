@@ -10,8 +10,8 @@ import { Store, check, postData, videoId } from './db.js';
 import { Queue } from './queue.js';
 import { validateCategory } from './post-metadata.js';
 import { postTitle } from '../../shared/titles.js';
+import { originalMix } from './mix.js';
 import { Previews } from './previews.js';
-import { stopWorker } from './worker-process.js';
 import { defaultVoice, voices } from '../../shared/voices.js';
 
 process.umask(0o077);
@@ -86,7 +86,7 @@ function createWorkspace(id) {
   );
   router.get('/previews/:video/:start/:voice', (req, res) => {
     const { video, start, voice } = req.params;
-    const file = previews.file(video, start, voice);
+    const file = previews.file(video, start, voice, req.query.originalMix);
     check(fs.existsSync(file), '试听尚未生成', 404);
     res.sendFile(file);
   });
@@ -121,6 +121,7 @@ function createWorkspace(id) {
       video,
       resolution,
       voice,
+      originalMix: originalMix(req.body.originalMix),
       auto,
     });
     res.status(201).json({ id });
@@ -165,13 +166,7 @@ function createWorkspace(id) {
   });
   router.post('/tasks/:id/retry', (req, res) => {
     requireKey(req);
-    check(['failed', 'cancelled'].includes(req.task.status), '不能重试此任务', 409);
-    store.set('tasks', req.task.id, {
-      status: 'queued',
-      error: null,
-      progress: 0,
-      stage: '等待处理',
-    });
+    queue.retry(req.task);
     res.json({ ok: true });
     kick();
   });
@@ -229,7 +224,7 @@ function createWorkspace(id) {
   function shutdown() {
     previews.stop();
     bili.cancel();
-    stopWorker(queue.active?.child);
+    queue.stop();
   }
   return {
     router,

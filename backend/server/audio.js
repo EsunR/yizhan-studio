@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 export const RATE = 24000;
@@ -35,7 +36,8 @@ export function similarity(a, b) {
   return (2 * row[b.length]) / (a.length + b.length);
 }
 export function quantile(arr, p) {
-  const t = Array.from(arr).sort((a, b) => a - b);
+  const t =
+    arr instanceof Float32Array ? arr.slice().sort() : Array.from(arr).sort((a, b) => a - b);
   const i = (t.length - 1) * p,
     k = Math.floor(i);
   return t[k] + ((t[k + 1] ?? t[k]) - t[k]) * (i - k);
@@ -82,8 +84,34 @@ export function recoveryCut(pcm) {
   return e.length < margin * 2 ? null : quietest(e, margin, e.length - margin, 0.04) * 240;
 }
 export function split(pcm) {
-  const e = energy(pcm16(pcm)),
-    clips = [];
+  return splitLevels(energy(pcm16(pcm)));
+}
+
+// Scan a bounded PCM window at a time. Keep only one energy value per 10 ms.
+export function scanSource(fd, samples) {
+  const count = Math.min(samples, Math.floor(fs.fstatSync(fd).size / 2));
+  const levels = new Float32Array(Math.floor(count / 240));
+  const buffer = Buffer.allocUnsafe(RATE * 2 * 10);
+  for (let pos = 0; pos < count; pos += buffer.length / 2) {
+    const chunk = buffer.subarray(0, (count - pos) * 2);
+    readPcm(fd, pos, chunk);
+    levels.set(energy(pcm16(chunk)), pos / 240);
+  }
+  return splitLevels(levels);
+}
+
+export function readPcm(fd, start, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const n = fs.readSync(fd, buffer, offset, buffer.length - offset, start * 2 + offset);
+    if (!n) throw Error('原音轨读取不完整');
+    offset += n;
+  }
+  return buffer;
+}
+
+function splitLevels(e) {
+  const clips = [];
   if (!e.length) return clips;
   const pauses = gaps(e, Math.min(-30, Math.max(-55, quantile(e, 0.8) - 22)), 12);
   function add(start, end) {

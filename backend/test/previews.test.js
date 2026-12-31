@@ -114,3 +114,55 @@ test('智能定制按视频共享音色，独立缓存各起点，前端不获�
   assert.equal(parseProgress('智能定制 · 复用已保存音色', 37).progress, 37);
   assert.equal(parseProgress('智能定制配音及回听校验  3/3').progress, 89);
 });
+
+test('试听按原声音量分开缓存，校验音量范围并传给工作进程', (t) => {
+  const { service, launches } = fixture(t);
+  for (const originalMix of [
+    'rnnoise:35,101',
+    'rnnoise:35,0',
+    'rnnoise:../3,40',
+    'rnnoise:',
+    '101,101',
+    '-1,90',
+    '20,10',
+    '0.5,10',
+    '8,80/..',
+    [],
+    null,
+  ])
+    assert.throws(() => service.generate({ ...params, originalMix }), { status: 400 });
+  const mix = { ...params, originalMix: '8,80' };
+  const dry = service.file(video, 23, params.voice);
+  fs.mkdirSync(path.dirname(dry), { recursive: true });
+  fs.writeFileSync(dry, 'dry');
+  assert.ok(service.generate(mix).job);
+  const [{ args, child }] = launches;
+  assert.equal(args[args.indexOf('--original-mix') + 1], '8,80');
+  const file = service.file(video, 23, params.voice, mix.originalMix);
+  assert.notEqual(dry, file);
+  fs.writeFileSync(file, 'mixed');
+  child.emit('close', 0);
+  assert.match(service.generate(mix).clips.adaptive.src, /originalMix=8,80$/);
+  assert.ok(!service.state({ ...params, originalMix: '0,100' }).clips.adaptive);
+  assert.ok(service.state(params).clips.adaptive.src.endsWith('/adaptive'));
+  assert.equal(launches.length, 1);
+});
+
+test('RNNoise 同音量下不复用动态压低试听，单独传递模式和返回播放地址', (t) => {
+  const { service, launches } = fixture(t);
+  const duck = service.file(video, 23, params.voice, '35,80');
+  fs.mkdirSync(path.dirname(duck), { recursive: true });
+  fs.writeFileSync(duck, 'duck');
+  const options = { ...params, originalMix: 'rnnoise:35,80' };
+  const mixed = service.file(video, 23, params.voice, options.originalMix);
+  assert.notEqual(duck, mixed);
+  assert.equal(service.generate(options).clips.adaptive, undefined);
+  const [{ child, args }] = launches;
+  assert.equal(args[args.indexOf('--original-mix') + 1], 'rnnoise:35,80');
+  assert.equal(service.state({ ...params, originalMix: '35,80' }).job, null);
+  fs.writeFileSync(mixed, 'rnnoise');
+  child.emit('close', 0);
+  const url = new URL(service.generate(options).clips.adaptive.src, 'http://localhost');
+  assert.equal(url.searchParams.get('originalMix'), options.originalMix);
+  assert.equal(launches.length, 1);
+});

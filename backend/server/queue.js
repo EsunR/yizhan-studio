@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
+import { mixArgs, renderName } from './mix.js';
 import { check } from './db.js';
 import { Categories } from './categories.js';
 import { generateMetadata, validateCategory } from './post-metadata.js';
@@ -13,6 +14,38 @@ import { stopWorker, workerOptions } from './worker-process.js';
 const exec = promisify(execFile);
 import { outputDir, root, worker } from './paths.js';
 export { root };
+// All workspaces share the same machine. Only running full-video workers use slots.
+const concurrency = 3;
+const waiting = new Set();
+let running = 0;
+const maxRetries = 9;
+const retryGroup = 3;
+const cooldown = 5 * 60_000;
+
+function failureState(task, error) {
+  const message =
+    error.code === 'ENOENT'
+      ? '找不到 Node.js、FFmpeg 或成片文件，请检查本地环境。'
+      : error.message.slice(0, 240);
+  const permanent =
+    ['ENOENT', 'EACCES', 'ENOSPC'].includes(error.code) ||
+    /\b(ENOENT|EACCES|ENOSPC|insufficient_quota|invalid_api_key)\b|OpenAI API Key|OpenAI .*HTTP (400|401|403|404)\b|RNNoise 不可用|视频缺少音轨或画面|无效视频时长|没有检测到可配音的解说内容|定制音色记录[损丢]/.test(
+      message,
+    );
+  if (permanent || task.retryCount >= maxRetries)
+    return { status: 'failed', stage: '处理失败', error: message, nextRetryAt: null };
+
+  const pause = task.retryCount > 0 && task.retryCount % retryGroup === 0;
+  const retryCount = task.retryCount + 1;
+  return {
+    status: 'queued',
+    stage: '等待自动重试 ' + retryCount + '/' + maxRetries,
+    error: message,
+    retryCount,
+    nextRetryAt: pause ? Date.now() + cooldown : null,
+  };
+}
+
 export const urlFor = (video) => 'https://www.youtube.com/watch?v=' + video;
 const legacy = {
   original: 'DeepSeek Just Proved Apple Right About AI Data Centers - 720p.mp4',
@@ -48,6 +81,7 @@ export function parseProgress(line, progress = 0) {
       progress: Math.round(a + ((b - a) * Number(match[2])) / Math.max(1, Number(match[3]))),
     };
   }
+  if (line.startsWith('正在处理 RNNoise')) return { stage: line, progress: 91 };
   if (line.includes('正在合成')) return { stage: '合成视频与字幕', progress: 92 };
   if (line.startsWith('实际画面')) return { stage: '提取音轨', progress: 12 };
   const pct = line.match(/^\[download\]\s+([\d.]+)%/);
@@ -78,15 +112,18 @@ export class Queue {
     this.challenges = new Map();
     this.verified = new Map();
     this.verifying = new Set();
+    this.active = new Map();
+    this.posting = null;
     this.busy = false;
   }
   files(t) {
     const dir = path.join(this.output, t.video, t.resolution + 'p');
+    const name = renderName(t.voice, t.originalMix);
     const files = {
       original: path.join(dir, 'source.mp4'),
-      dubbed: path.join(dir, '普通话AI配音-' + t.voice + '.mp4'),
-      captions: path.join(dir, '中文字幕-' + t.voice + '.srt'),
-      report: path.join(dir, '文稿与校验-' + t.voice + '.json'),
+      dubbed: path.join(dir, '普通话AI配音-' + name + '.mp4'),
+      captions: path.join(dir, '中文字幕-' + name + '.srt'),
+      report: path.join(dir, '文稿与校验-' + name + '.json'),
       titles: path.join(dir, 'titles.json'),
       cost: path.join(dir, '..', 'costs.json'),
       poster: path.join(this.folder, t.id + '.jpg'),
@@ -182,14 +219,18 @@ export class Queue {
           fs.existsSync(f[k]) && (!t.imported || k !== 'report'),
         ]),
       );
-      return { ...t, auto: !!t.auto, available, url: urlFor(t.video) };
+      const stage =
+        t.retryCount && ['running', 'failed'].includes(t.status)
+          ? '自动重试 ' + t.retryCount + '/' + maxRetries + ' · ' + t.stage
+          : t.stage;
+      return { ...t, stage, auto: !!t.auto, available, url: urlFor(t.video) };
     });
   }
   deleteTask(id, previews) {
     this.store.deleteTask(id, (task, siblings, posts) => {
       check(
         !this.metadataJobs.has(task.video) &&
-          this.active?.video !== task.video &&
+          !this.active.has(task.video) &&
           !siblings.some((s) => s.status === 'running'),
         '同一视频仍在处理，请稍后再试',
         409,
@@ -213,17 +254,39 @@ export class Queue {
   }
   cancel(t) {
     check(['queued', 'running'].includes(t.status), '任务已结束', 409);
-    this.store.set('tasks', t.id, { status: 'cancelled', stage: '已取消', auto: null });
-    if (this.active?.id === t.id) stopWorker(this.active.child);
-  }
-  async work(t) {
-    const files = this.files(t);
     this.store.set('tasks', t.id, {
-      status: 'running',
-      progress: 1,
-      stage: '下载原视频',
+      status: 'cancelled',
+      stage: '已取消',
+      auto: null,
       error: null,
+      nextRetryAt: null,
     });
+    const job = this.active.get(t.video);
+    if (job?.id === t.id) stopWorker(job.child);
+    this.kick();
+  }
+  retry(t) {
+    check(['failed', 'cancelled'].includes(t.status), '不能重试此任务', 409);
+    this.store.set('tasks', t.id, {
+      status: 'queued',
+      error: null,
+      progress: 0,
+      stage: '等待处理',
+      retryCount: 0,
+      nextRetryAt: null,
+    });
+  }
+  stop() {
+    this.stopped = true;
+    this.busy = false;
+    clearTimeout(this.retryTimer);
+    waiting.delete(this);
+    for (const job of this.active.values()) stopWorker(job.child);
+    this.idle?.resolve();
+    this.idle = null;
+  }
+  async work(t, job) {
+    const files = this.files(t);
     const priorRun = readJSON(files.cost, {}).run;
     const child = spawn(
       process.execPath,
@@ -236,12 +299,13 @@ export class Queue {
         String(t.resolution),
         '--voice',
         t.voice,
+        ...mixArgs(t.originalMix),
         '--output',
         this.output,
       ],
       { cwd: root, ...workerOptions },
     );
-    this.active = { id: t.id, video: t.video, child };
+    job.child = child;
     let failure = '处理失败，请检查网络、磁盘和 Node.js 环境。',
       progress = 0;
     const onLine = (line) => {
@@ -281,7 +345,6 @@ export class Queue {
       this.store.complete(t.id, { ...info, review, ...titles });
     } finally {
       for (const s of streams) s.close();
-      this.active = null;
     }
   }
   async verification(
@@ -351,7 +414,7 @@ export class Queue {
     if (config.tid && config.tags) return config;
     check(this.store.get(task.id), '任务已删除', 404);
     check(
-      !this.metadataJobs.has(task.video) && this.active?.video !== task.video,
+      !this.metadataJobs.has(task.video) && !this.active.has(task.video),
       '同一视频正在处理，请稍后再试',
       409,
     );
@@ -364,6 +427,7 @@ export class Queue {
       check(false, '自动生成失败，请检查 OpenAI 设置后重试，或手动填写分区和标签', 422);
     } finally {
       this.metadataJobs.delete(task.video);
+      if (this.busy) this.kick();
     }
   }
   async send(post) {
@@ -428,44 +492,114 @@ export class Queue {
       });
     }
   }
-  async run() {
-    if (this.busy) return;
-    this.busy = true;
+  async attempt(task, job) {
     try {
-      while (true) {
-        const post = this.store
-          .posts()
-          .reverse()
-          .find((p) => p.status === 'pending');
-        if (post) {
-          await this.send(post);
-          continue;
-        }
-        const t = this.store
-          .all()
-          .reverse()
-          .find((t) => t.status === 'queued');
-        if (!t) break;
-        if (this.metadataJobs.has(t.video)) {
-          await this.metadataJobs.get(t.video).catch(() => {});
-          continue;
-        }
-        try {
-          await this.work(t);
-        } catch (e) {
-          if (this.store.get(t.id).status === 'running')
-            this.store.set('tasks', t.id, {
-              status: 'failed',
-              stage: '处理失败',
-              error:
-                e.code === 'ENOENT'
-                  ? '找不到 Node.js、FFmpeg 或成片文件，请检查本地环境。'
-                  : e.message.slice(0, 240),
-            });
-        }
-      }
+      await this.work(task, job);
+    } catch (error) {
+      // A cancelled process can exit after the user has already requeued its task.
+      if (!this.stopped && this.store.get(task.id)?.status === 'running')
+        this.store.set('tasks', task.id, failureState(task, error));
     } finally {
-      this.busy = false;
+      this.active.delete(task.video);
+      running--;
+      // Offer the freed slot to other waiting workspaces before refilling ours.
+      for (const queue of [...waiting]) {
+        if (running >= concurrency) break;
+        if (queue !== this) queue.kick();
+      }
+    }
+  }
+  kick() {
+    try {
+      this.dispatch();
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+  fail(error) {
+    this.busy = false;
+    if (this.idle) this.idle.reject(error);
+    else console.error('任务队列遇到异常，请检查本地数据库。');
+    this.idle = null;
+  }
+  async run() {
+    this.stopped = false;
+    this.dispatch();
+    if (this.busy) this.idle ??= Promise.withResolvers();
+    return this.idle?.promise;
+  }
+  dispatch() {
+    if (this.stopped) return;
+    waiting.delete(this);
+    clearTimeout(this.retryTimer);
+    const tasks = this.store.all().reverse();
+    const videos = new Map(tasks.map((task) => [task.id, task.video]));
+    const posts = this.store
+      .posts()
+      .reverse()
+      .filter((p) => p.status === 'pending');
+    const reserved = new Set(posts.map((p) => videos.get(p.task)));
+    if (!this.posting && posts.length) {
+      const post = posts[0];
+      const video = videos.get(post.task);
+      if (!this.active.has(video) && !this.metadataJobs.has(video)) {
+        this.posting = video;
+        this.send(post)
+          .finally(() => {
+            this.posting = null;
+          })
+          .then(
+            () => this.kick(),
+            (error) => this.fail(error),
+          );
+      }
+    }
+
+    const now = Date.now();
+    let next = Infinity;
+    let pending = false;
+    for (const task of tasks) {
+      if (task.status !== 'queued') continue;
+      if (task.nextRetryAt > now) {
+        next = Math.min(next, task.nextRetryAt);
+        continue;
+      }
+      pending = true;
+      if (
+        this.active.has(task.video) ||
+        this.metadataJobs.has(task.video) ||
+        reserved.has(task.video) ||
+        task.video === this.posting
+      )
+        continue;
+      if (running >= concurrency) {
+        waiting.add(this);
+        continue;
+      }
+      this.store.set('tasks', task.id, {
+        status: 'running',
+        stage: '下载原视频',
+        progress: 1,
+        error: null,
+        nextRetryAt: null,
+      });
+      const job = { id: task.id };
+      this.active.set(task.video, job);
+      running++;
+      this.attempt(task, job).then(
+        () => this.kick(),
+        (error) => this.fail(error),
+      );
+    }
+    if (next !== Infinity) {
+      this.retryTimer = setTimeout(() => this.kick(), Math.max(0, next - Date.now()));
+      this.retryTimer.unref();
+    }
+    // run() drains runnable jobs. A future retry only needs a timer, never a slot.
+    this.busy = !!(pending || this.active.size || this.posting || posts.length);
+    if (!this.busy) {
+      this.idle?.resolve();
+      this.idle = null;
     }
   }
 }

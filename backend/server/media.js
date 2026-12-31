@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { ff, raw, cuesFor, stamp } from './audio.js';
+import { ff, raw, cuesFor, stamp, RATE } from './audio.js';
+import { usesRNNoise } from '../../shared/mix.js';
+import { prepareBackground } from './rnnoise.js';
 import { downloader } from './paths.js';
 import { write } from './ledger.js';
 export function probe(file) {
@@ -13,7 +15,7 @@ export function probe(file) {
       '-of',
       'json',
       '-show_entries',
-      'stream=codec_type,duration,width,height:format=duration',
+      'stream=codec_type,duration,width,height,channels:format=duration',
       file,
     ]),
   );
@@ -27,6 +29,7 @@ export function probe(file) {
     height: v.height,
     duration,
     audioDuration: Number(a.duration || duration),
+    channels: a.channels,
   };
 }
 const base = [
@@ -199,7 +202,62 @@ export function captions(info, font) {
     },
   };
 }
-export function render({ file, tmp, info, draw, cues, out, audio, srt }) {
+// A 1 kHz gain track costs 7.2 MB/hour on disk. Avoid a per-clip filter graph
+// and keep FFmpeg's inputs streaming even for videos with thousands of cuts.
+function writeGain(file, clips, duration, mix) {
+  const [low, high] = mix.split(',').map((n) => Math.round((Number(n) * 32767) / 100));
+  const buffer = Buffer.allocUnsafe(8192);
+  const fd = fs.openSync(file, 'w');
+  let at = 0;
+  function ramp(end, from, to) {
+    const start = at;
+    while (at < end) {
+      const n = Math.min(end - at, buffer.length / 2);
+      for (let i = 0; i < n; i++, at++)
+        buffer.writeInt16LE(Math.round(from + ((to - from) * (at - start)) / (end - start)), i * 2);
+      fs.writeSync(fd, buffer, 0, n * 2);
+    }
+  }
+  try {
+    const ms = (sample) => Math.round((sample * 1000) / RATE);
+    for (const [i, clip] of clips.entries()) {
+      const start = ms(clip.start);
+      if (i && start - at < 1000) {
+        // Keep the original low through short pauses between consecutive lines.
+        ramp(start, low, low);
+      } else {
+        if (i) ramp(at + 450, low, high);
+        ramp(start - 150, high, high);
+        ramp(start, high, low);
+      }
+      ramp(ms(clip.end), low, low);
+    }
+    ramp(at + 450, low, high);
+    ramp(Math.ceil(duration * 1000) + 100, high, high);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const limiter = 'alimiter=limit=0.84:level=false:latency=true';
+function mixFilter(channels, rnnoise) {
+  const layout = channels === 1 ? 'mono' : 'stereo';
+  const expand = channels === 1 ? '' : ',pan=stereo|c0=c0|c1=c0';
+  const bed = rnnoise
+    ? ['[3:a]anull[bed]']
+    : [
+        '[0:a:0]asetpts=N/SR/TB,aresample=48000,aformat=channel_layouts=' + layout + '[orig]',
+        '[3:a]aresample=48000' + expand + '[gain]',
+        '[orig][gain]amultiply[bed]',
+      ];
+  return [
+    ...bed,
+    '[1:a]volume=4dB,aresample=48000' + expand + '[dub]',
+    '[dub][bed]amix=inputs=2:duration=first:normalize=0,' + limiter + '[mixed]',
+  ].join(';');
+}
+
+export async function render({ file, tmp, info, draw, cues, out, audio, srt, clips, originalMix }) {
   if (!cues.length || cues.some(([a, b], i) => a >= b || (i && a < cues[i - 1][1])))
     throw Error('字幕时间轴校验失败');
   const timeline = new Map([[0, '']]);
@@ -223,6 +281,20 @@ export function render({ file, tmp, info, draw, cues, out, audio, srt }) {
     );
   }
   fs.writeFileSync(tmp + '/timeline.ffconcat', concat.join('\n') + '\n');
+  const rnnoise = usesRNNoise(originalMix);
+  const mixInput = [];
+  if (rnnoise) {
+    console.log('正在处理 RNNoise 背景音');
+    const bed = tmp + '/background.pcm';
+    await prepareBackground(file, bed, info, originalMix);
+    mixInput.push('-f', 's16le', '-ar', 48000, '-ac', info.channels === 1 ? 1 : 2, '-i', bed);
+  } else if (originalMix) {
+    const gain = tmp + '/gain.pcm';
+    writeGain(gain, clips, info.duration, originalMix);
+    mixInput.push('-f', 's16le', '-ar', 1000, '-ac', 1, '-i', gain);
+  }
+  const overlay =
+    '[0:v:0][2:v]overlay=0:H-h-' + Math.round(info.height * 0.055) + ':eof_action=repeat[v]';
   console.log('正在合成 ' + cues.length + ' 条字幕与 AI 配音…');
   ff([
     '-i',
@@ -236,12 +308,13 @@ export function render({ file, tmp, info, draw, cues, out, audio, srt }) {
     'concat',
     '-i',
     tmp + '/timeline.ffconcat',
+    ...mixInput,
     '-filter_complex',
-    '[0:v:0][2:v]overlay=0:H-h-' + Math.round(info.height * 0.055) + ':eof_action=repeat[v]',
+    originalMix ? overlay + ';' + mixFilter(info.channels, rnnoise) : overlay,
     '-map',
     '[v]',
     '-map',
-    '1:a:0',
+    originalMix ? '[mixed]' : '1:a:0',
     '-t',
     info.duration,
     '-fps_mode',
@@ -254,8 +327,7 @@ export function render({ file, tmp, info, draw, cues, out, audio, srt }) {
     18,
     '-pix_fmt',
     'yuv420p',
-    '-af',
-    'volume=4dB,alimiter=limit=0.84:level=false:latency=true',
+    ...(originalMix ? [] : ['-af', 'volume=4dB,' + limiter]),
     '-c:a',
     'aac',
     '-ar',

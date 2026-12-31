@@ -38,6 +38,7 @@ import { fallbackCategories } from '../shared/categories.js';
 import UserSettings from './UserSettings.vue';
 const props = defineProps({ user: Object });
 const emit = defineEmits(['profile', 'logout']);
+import { mixLabel } from '../shared/mix.js';
 import { defaultVoice, voiceName } from '../shared/voices.js';
 import { postTitle, titleBody, titleLimit, titlePrefix } from '../shared/titles.js';
 const player = ref(null);
@@ -221,6 +222,7 @@ const draft = () => ({
   title: '',
   resolution: 1080,
   voice: defaultVoice,
+  originalMix: '',
   automatic: false,
   visibility: 'public',
   tid: 0,
@@ -239,6 +241,7 @@ function compare() {
     url: active.value.url,
     resolution: active.value.resolution,
     previous: active.value.voice,
+    originalMix: active.value.originalMix || '',
   };
   open('create');
 }
@@ -303,6 +306,7 @@ async function submit() {
         title: f.taskName.trim(),
         resolution: f.resolution,
         voice: f.voice,
+        originalMix: f.originalMix,
         post,
         uid: account.value.uid,
       });
@@ -491,7 +495,10 @@ onBeforeUnmount(() => {
                 <div class="mini">
                   <strong>{{ t.title }}</strong>
                   <div class="tiny">
-                    <span class="badge" :class="t.status"><i />{{ statuses[t.status] }}</span
+                    <span class="badge" :class="t.status"
+                      ><i />{{
+                        t.status === 'queued' && t.retryCount ? '待重试' : statuses[t.status]
+                      }}</span
                     >{{ t.resolution }}P · {{ voiceName(t.voice) }}
                   </div>
                 </div>
@@ -535,6 +542,7 @@ onBeforeUnmount(() => {
                   ><span class="youtube"><Play fill="white" /></span>YouTube<ExternalLink
                 /></a>
                 <span>{{ active.resolution }}P</span><span>{{ voiceName(active.voice) }}</span
+                ><span v-if="active.originalMix">{{ mixLabel(active.originalMix) }}</span
                 ><span v-if="active.duration">{{ time(active.duration) }}</span
                 ><span>{{ date(active.created) }}</span
                 ><span v-if="active.cost != null" title="API 费用估算"
@@ -572,8 +580,11 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="active.status !== 'ready'" class="progress">
             <div>
-              <LoaderCircle v-if="active.status === 'running'" class="spin" />{{ active.stage
-              }}<span v-if="active.auto"
+              <LoaderCircle v-if="active.status === 'running'" class="spin" />{{ active.stage }}
+              <span v-if="active.nextRetryAt"
+                >最早于 {{ new Date(active.nextRetryAt).toLocaleTimeString('zh-CN') }} 恢复</span
+              >
+              <span v-if="active.auto"
                 >完成后自动投稿
                 <button class="link" @click="taskAction('manual')">关闭</button></span
               ><b>{{ active.progress }}%</b>
@@ -809,6 +820,7 @@ onBeforeUnmount(() => {
           <DubPicker
             :previous="form.previous"
             v-model="form.voice"
+            v-model:original-mix="form.originalMix"
             :url="form.url"
             @preview="player?.pause()"
             @working="previewWorking = $event"
@@ -951,7 +963,9 @@ onBeforeUnmount(() => {
           >
         </template>
         <p v-else>
-          使用 OpenAI API 转写、翻译和配音，按实际用量计费。中文音轨将替换原声，原片单独保留。
+          使用 OpenAI API 转写、翻译和配音，按实际用量计费。{{
+            form.originalMix ? '中文配音将与原声混合' : '中文音轨将替换原声'
+          }}，原片单独保留。
         </p>
         <footer>
           <button type="button" class="btn" @click="close">取消</button

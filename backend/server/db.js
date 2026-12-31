@@ -88,13 +88,22 @@ export class Store {
       .all()
       .map((p) => ({ ...p, config: JSON.parse(p.config) }));
   }
-  add({ video, title, resolution, voice, auto = null, imported = 0, created = Date.now() }) {
+  add({
+    video,
+    title,
+    resolution,
+    voice,
+    originalMix = '',
+    auto = null,
+    imported = 0,
+    created = Date.now(),
+  }) {
     const id = randomUUID();
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO tasks
-      (id,video,title,resolution,voice,status,stage,created,updated,auto,imported)
-      VALUES(?,?,?,?,?,'queued','等待处理',?,?,?,?)`,
+      (id,video,title,resolution,voice,status,stage,created,updated,auto,imported,originalMix)
+      VALUES(?,?,?,?,?,'queued','等待处理',?,?,?,?,?)`,
       )
       .run(
         id,
@@ -106,6 +115,7 @@ export class Store {
         created,
         auto ? JSON.stringify(auto) : null,
         imported,
+        originalMix,
       );
     check(result.changes, '相同视频、分辨率和音色的任务已存在，请打开原任务。', 409);
     return id;

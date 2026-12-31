@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { voices } from '../../shared/voices.js';
+import { renderName } from './mix.js';
 import { check } from './db.js';
 import { root } from './paths.js';
 
@@ -60,14 +61,14 @@ export function removeAssets(queue, previews, task, siblings, posts, legacy) {
   const others = [...siblings];
   for (const folder of items.filter((s) => /^\d+p$/.test(s))) {
     const names = entries(path.join(base, folder));
-    for (const v of voices) {
-      if (folder === size && v === voice) continue;
-      if (
-        names.includes('普通话AI配音-' + v + '.mp4') ||
-        names.includes('文稿与校验-' + v + '.json') ||
-        names.includes('中文字幕-' + v + '.srt')
-      )
-        others.push({ resolution: Number(folder.slice(0, -1)), voice: v });
+    for (const name of names) {
+      const match = name.match(
+        /^(?:普通话AI配音|文稿与校验|中文字幕)-([a-z]+)(-(?:原声|RNNoise)\d+-\d+)?\.(?:mp4|srt|json)$/,
+      );
+      if (!match || !voices.includes(match[1])) continue;
+      const [, v, suffix = ''] = match;
+      if (folder === size && v + suffix === renderName(voice, task.originalMix)) continue;
+      others.push({ resolution: Number(folder.slice(0, -1)), voice: v });
     }
     if (folder !== size && names.includes('source.mp4'))
       others.push({ resolution: Number(folder.slice(0, -1)) });

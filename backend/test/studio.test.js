@@ -569,6 +569,7 @@ test('25 秒缓存视频通过真实 Node.js 转录入口再模拟自动投稿',
   const id = db.add({
     ...task,
     title: task.video,
+    originalMix: '8,80',
     auto: { account, config: postData({ ...config, title: '' }) },
   });
   const files = queue.files(db.get(id));

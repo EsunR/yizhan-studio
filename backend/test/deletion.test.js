@@ -123,9 +123,9 @@ test('拒绝正在转录、生成封面、试听、等待验证、待核实和�
     blocked();
   }
   store.set('tasks', id, { status: 'cancelled' });
-  queue.active = { id, video };
+  queue.active.set(video, { id });
   blocked();
-  queue.active = null;
+  queue.active.clear();
   queue.posterJobs.set(id, Promise.resolve());
   blocked();
   queue.posterJobs.delete(id);
@@ -171,4 +171,16 @@ test('清理失败保持任务可重试，保护目录外文件和独立 CLI 成
   assert.ok(fs.existsSync(other));
   assert.ok(fs.existsSync(path.join(outside, 'keep')));
   assert.ok(!fs.existsSync(f.dubbed));
+});
+
+test('删除同音色任务保留独立的 RNNoise 成片、原片和音色记录', (t) => {
+  const { create, remove, base, queue } = fixture(t);
+  const { id, task, f } = create();
+  const hybrid = queue.files({ ...task, originalMix: 'rnnoise:35,80' });
+  const profile = path.join(base, '.custom-voice.json');
+  put(profile);
+  put(hybrid.dubbed);
+  remove(id);
+  assert.ok(!fs.existsSync(f.dubbed));
+  for (const file of [hybrid.dubbed, profile, f.original]) assert.ok(fs.existsSync(file));
 });

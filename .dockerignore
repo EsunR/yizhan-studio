@@ -18,6 +18,10 @@ cli/**
 !backend/server/
 backend/server/**
 !backend/server/*.js
+!backend/models/
+backend/models/**
+!backend/models/sh.rnnn
+!backend/models/README.md
 !frontend/
 frontend/**
 !frontend/package.json

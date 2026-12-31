@@ -22,7 +22,7 @@ try {
     chunkNames: 'lib-[hash]',
     logLevel: 'info',
   });
-  for (const name of ['package.json', 'node_modules', 'bin'])
+  for (const name of ['package.json', 'node_modules', 'bin', 'models'])
     fs.cpSync('backend/' + name, stage + '/backend/' + name, {
       recursive: true,
       verbatimSymlinks: true,

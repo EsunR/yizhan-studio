@@ -10,9 +10,31 @@ import {
 } from '@lucide/vue';
 import VoicePicker from './VoicePicker.vue';
 import { api } from './api.js';
+import { mixLevels, rnPrefix, usesRNNoise } from '../shared/mix.js';
 import { manualVoices, voiceName } from '../shared/voices.js';
 
 const voice = defineModel({ type: String, required: true });
+const originalMix = defineModel('originalMix', { type: String, required: true });
+const mode = computed(() =>
+  !originalMix.value ? 'off' : usesRNNoise(originalMix.value) ? 'rnnoise' : 'duck',
+);
+const volumes = ref({ duck: [8, 80], rnnoise: [35, 80] });
+if (originalMix.value) volumes.value[mode.value] = mixLevels(originalMix.value);
+const levels = computed(() => volumes.value[mode.value]);
+const levelNames = computed(() =>
+  mode.value === 'rnnoise' ? ['抑制后背景', '停顿原声'] : ['配音时', '长间隙'],
+);
+function selectMix(next) {
+  if (next === 'off') originalMix.value = '';
+  else originalMix.value = (next === 'rnnoise' ? rnPrefix : '') + volumes.value[next].join(',');
+}
+function changeLevel(index, input) {
+  const [speech, gap] = levels.value;
+  const value = input.valueAsNumber;
+  levels.value[index] = index === 0 ? Math.min(gap, value) : Math.max(speech, value);
+  input.value = levels.value[index];
+  selectMix(mode.value);
+}
 const props = defineProps({ url: { type: String, required: true }, previous: String });
 const emit = defineEmits(['preview', 'working']);
 const adaptive = computed(() => voice.value === 'adaptive');
@@ -81,7 +103,8 @@ async function lookup(generate = false, poll = false) {
   const id = ++sequence;
   clearTimeout(timer);
   const url = props.url.trim(),
-    start = offset.value;
+    start = offset.value,
+    mix = originalMix.value;
   if (!url || !validStart.value) return;
   if (generate) {
     pending.value = true;
@@ -91,8 +114,8 @@ async function lookup(generate = false, poll = false) {
   error.value = '';
   try {
     const data = generate
-      ? await api('previews', { url, start, voice: voice.value })
-      : await api('previews?' + new URLSearchParams({ url, start }));
+      ? await api('previews', { url, start, voice: voice.value, originalMix: mix })
+      : await api('previews?' + new URLSearchParams({ url, start, originalMix: mix }));
     if (id !== sequence) return;
     state.value = data;
     if (data.job?.stage) {
@@ -117,7 +140,7 @@ watch(voice, (id) => {
   else sample();
 });
 watch(
-  [() => props.url, offset],
+  [() => props.url, offset, originalMix],
   () => {
     ++sequence;
     clearTimeout(timer);
@@ -165,6 +188,43 @@ onBeforeUnmount(() => {
       <p v-else>首次试听确定音色后，整片会复用该音色。也可以直接开始转录，自动选声。</p>
     </template>
     <VoicePicker v-else ref="picker" v-model="voice" @preview="sample" />
+    <div class="mix">
+      <label class="mix-choice">
+        原声处理
+        <select :value="mode" :disabled="working" @change="selectMix($event.target.value)">
+          <option value="off">关闭 · 仅中文配音</option>
+          <option value="duck">动态压低原声</option>
+          <option value="rnnoise">RNNoise + 动态混音</option>
+        </select>
+      </label>
+      <div v-if="originalMix" class="levels">
+        <p v-if="mode === 'rnnoise'">
+          本地降噪抑制原片人声，停顿达到 0.35 秒时恢复原声。可能残留人声或损失部分音乐。
+        </p>
+        <p v-else>配音时降低整条原音轨的音量，间隙达到 1 秒时恢复。原片人声仍可能听见。</p>
+        <label v-for="(label, index) in levelNames" :key="label"
+          >{{ label }}
+          <input
+            type="range"
+            min="0"
+            max="100"
+            :value="levels[index]"
+            :disabled="working"
+            :aria-label="label + (mode === 'rnnoise' ? '音量' : '原声音量')"
+            :aria-valuetext="levels[index] + '%'"
+            @input="changeLevel(index, $event.target)"
+          />
+          <output>{{ levels[index] }}%</output>
+        </label>
+        <p>
+          {{
+            mode === 'rnnoise'
+              ? '背景音量不能超过停顿时的原声音量。'
+              : '配音时的原声音量不能超过长间隙音量。'
+          }}
+        </p>
+      </div>
+    </div>
     <div class="trial">
       <div class="trial-tools">
         <label
@@ -286,6 +346,47 @@ onBeforeUnmount(() => {
   line-height: 1.55;
   color: #687288;
   margin: 0;
+}
+.mix {
+  background: #f6f7fa;
+  border-radius: 9px;
+}
+.mix-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 14px;
+}
+.mix-choice select {
+  padding: 7px 8px;
+  font-size: 13px;
+}
+.levels {
+  padding: 0 14px 12px;
+}
+.levels label {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr) 42px;
+  align-items: center;
+  font-size: 13px;
+}
+.levels output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.levels input[type='range'] {
+  accent-color: var(--pink);
+  padding: 0;
+  margin: 0;
+  height: 30px;
+  cursor: pointer;
+}
+.levels input:focus-visible {
+  outline: 2px solid var(--pink);
+}
+.levels p {
+  margin-top: 5px;
 }
 .trial {
   padding: 12px;
